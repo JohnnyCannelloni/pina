@@ -309,6 +309,9 @@ class AskRequest(BaseModel):
 
 
 class AskResponse(BaseModel):
+    #: "llm" when the model understood the question; "fallback" when it
+    #: failed and keywords were used instead (simple search mode).
+    mode: Literal["llm", "fallback"]
     #: the reply sentence, built from the results by ask.describe.
     reply: str = ""
     interpretation: SearchIntent

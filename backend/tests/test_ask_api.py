@@ -1,10 +1,8 @@
 """ask pina: POST /api/destinations/{id}/ask and the pieces behind it.
 
-the llm is a fake returning a fixed SearchIntent; the search runs for real
-against the test database. no ollama, no network.
+the model is a fake returning a fixed SearchIntent (FakeLlm in conftest.py);
+the search runs for real against the test database. no model, no network.
 """
-
-from collections.abc import Generator
 
 import httpx
 import pytest
@@ -13,44 +11,13 @@ from sqlalchemy.orm import Session
 
 from app import llm as llm_module
 from app.geocode import GeocodeError, GeocodeResult
-from app.llm import LlmError, LlmUnavailable, OllamaClient, clean_intent, get_llm
-from app.main import app
+from app.llm import LlmError, LlmTimeout, OllamaProvider, clean_intent
 from app.models import Category, Destination, OsmPlace
 from app.schemas import Feature, SearchIntent
+from tests.conftest import FakeGeocoder, FakeLlm
 
 # central venice, inside the seeded destination's box.
 CENTER = (45.4408, 12.3155)
-
-
-class FakeLlm:
-    """stands in for OllamaClient. returns `intent`, or raises `error`."""
-
-    def __init__(self) -> None:
-        self.intent = SearchIntent()
-        self.error: Exception | None = None
-        self.calls: list[tuple[str, str, list[str]]] = []
-        self.previous: list[SearchIntent | None] = []
-
-    def parse(
-        self,
-        question: str,
-        city: str,
-        cuisines: list[str],
-        previous: SearchIntent | None = None,
-    ) -> SearchIntent:
-        self.calls.append((question, city, cuisines))
-        self.previous.append(previous)
-        if self.error is not None:
-            raise self.error
-        return self.intent
-
-
-@pytest.fixture
-def fake_llm() -> Generator[FakeLlm, None, None]:
-    fake = FakeLlm()
-    app.dependency_overrides[get_llm] = lambda: fake
-    yield fake
-    app.dependency_overrides.pop(get_llm, None)
 
 
 def place(
@@ -74,6 +41,15 @@ def place(
     db.commit()
 
 
+def geocoded(name: str, at: tuple[float, float]) -> GeocodeResult:
+    return GeocodeResult(
+        display_name=f"{name}, Venezia", name=name, latitude=at[0], longitude=at[1],
+        south=at[0] - 0.0002, west=at[1] - 0.0002,
+        north=at[0] + 0.0002, east=at[1] + 0.0002,
+        osm_ref=f"node/{name}", country_code="it",
+    )
+
+
 def ask(client: TestClient, destination: Destination, **body: object) -> dict:
     body.setdefault("question", "anything")
     response = client.post(f"/api/destinations/{destination.id}/ask", json=body)
@@ -90,7 +66,7 @@ def names(answer: dict) -> list[str]:
 
 def test_cuisine_matches_by_tag_or_by_name(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     """italian means tagged italian or "trattoria" in the name."""
     place(db_session, "node/1", "Da Mario", tags={"cuisine": ["italian", "pizza"]})
@@ -115,7 +91,7 @@ def test_cuisine_matches_by_tag_or_by_name(
 
 def test_a_name_match_overrides_the_category_guess(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     """a name that says it outright beats the category guess (seen live with
     "pastéis de nata")."""
@@ -137,7 +113,7 @@ def test_a_name_match_overrides_the_category_guess(
 
 def test_without_a_cuisine_name_words_rank_but_do_not_filter(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     """without a cuisine, "vegano" ranks results but doesn't filter them."""
     place(db_session, "node/1", "Nicolau", category="cafe",
@@ -156,7 +132,7 @@ def test_without_a_cuisine_name_words_rank_but_do_not_filter(
 
 def test_every_feature_asked_for_must_be_present(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     place(db_session, "node/1", "Both", tags={
         "outdoor_seating": "yes", "diet:vegetarian": "yes"})
@@ -180,7 +156,7 @@ def test_every_feature_asked_for_must_be_present(
 
 def test_features_nobody_has_are_dropped_and_reported(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     """no seafood place has a recorded terrace: show the seafood and say the
     feature was dropped."""
@@ -199,7 +175,7 @@ def test_features_nobody_has_are_dropped_and_reported(
 
 def test_nothing_at_all_drops_nothing(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     fake_llm.intent = SearchIntent(
         cuisines=["seafood"], features=[Feature.OUTDOOR_SEATING]
@@ -214,7 +190,7 @@ def test_nothing_at_all_drops_nothing(
 
 def test_an_empty_intent_returns_the_closest_places_capped(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     for index in range(30):
         place(db_session, f"node/{index}", f"Place {index}",
@@ -230,7 +206,7 @@ def test_an_empty_intent_returns_the_closest_places_capped(
 
 def test_the_model_is_offered_only_cuisines_in_this_destination(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     place(db_session, "node/1", "A", tags={"cuisine": ["italian"]})
     place(db_session, "node/2", "B", tags={"cuisine": ["italian", "seafood"]})
@@ -246,7 +222,7 @@ def test_the_model_is_offered_only_cuisines_in_this_destination(
 
 def test_saved_places_are_marked(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     place(db_session, "node/1", "Saved One")
     client.post(
@@ -265,14 +241,14 @@ def test_saved_places_are_marked(
 
 def test_a_named_area_narrows_the_search(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     rialto = (45.4380, 12.3358)
     place(db_session, "node/1", "By The Bridge", at=rialto)
     place(db_session, "node/2", "Two Streets Away", at=(rialto[0] + 0.003, rialto[1]))
     place(db_session, "node/3", "Across Town", at=(rialto[0] - 0.03, rialto[1]))
     fake_llm.intent = SearchIntent(area="Rialto")
-    fake_geocoder.results = [  # type: ignore[attr-defined]
+    fake_geocoder.results = [
         GeocodeResult(
             display_name="Ponte di Rialto, Venezia", name="Ponte di Rialto",
             latitude=rialto[0], longitude=rialto[1],
@@ -289,20 +265,20 @@ def test_a_named_area_narrows_the_search(
     assert answer["area_label"] == "near Rialto"
     assert answer["area_found"] is True
     # looked up inside venice only.
-    assert fake_geocoder.queries == ["Rialto"]  # type: ignore[attr-defined]
-    south, west, north, east = fake_geocoder.viewboxes[0]  # type: ignore[attr-defined]
+    assert fake_geocoder.queries == ["Rialto"]
+    south, west, north, east = fake_geocoder.viewboxes[0]
     assert south < venice.south and north > venice.north
 
 
 def test_the_city_under_another_name_searches_the_whole_city(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     """"pizza in venice" when the destination is called venezia."""
     place(db_session, "node/1", "Edge Of Town",
           at=(venice.south + 0.001, venice.west + 0.001))
     fake_llm.intent = SearchIntent(area="Venice")
-    fake_geocoder.results = [  # type: ignore[attr-defined]
+    fake_geocoder.results = [
         GeocodeResult(
             display_name="Venezia, Veneto, Italia", name="Venezia",
             latitude=CENTER[0], longitude=CENTER[1],
@@ -320,7 +296,7 @@ def test_the_city_under_another_name_searches_the_whole_city(
 
 def test_the_most_important_matching_area_wins(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     """nominatim's first "rialto" in venice is a mainland road; the market
     comes later but is more important."""
@@ -337,7 +313,7 @@ def test_the_most_important_matching_area_wins(
             osm_ref=f"node/{name}", country_code="it", importance=importance,
         )
 
-    fake_geocoder.results = [  # type: ignore[attr-defined]
+    fake_geocoder.results = [
         result("Rialto road", (45.4720, 12.2113), 0.04),
         result("Mercato di Rialto", market, 0.17),
     ]
@@ -348,12 +324,12 @@ def test_the_most_important_matching_area_wins(
 @pytest.mark.parametrize("failure", ["no results", "geocoder down"])
 def test_an_area_that_cannot_be_found_widens_and_says_so(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object, failure: str,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder, failure: str,
 ) -> None:
     place(db_session, "node/1", "Somewhere")
     fake_llm.intent = SearchIntent(area="Atlantis")
     if failure == "geocoder down":
-        fake_geocoder.error = GeocodeError("down")  # type: ignore[attr-defined]
+        fake_geocoder.error = GeocodeError("down")
 
     answer = ask(client, venice)
 
@@ -364,7 +340,7 @@ def test_an_area_that_cannot_be_found_widens_and_says_so(
 
 def test_no_area_uses_the_map_view_when_given(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     place(db_session, "node/1", "In View", at=(45.4400, 12.3300))
     place(db_session, "node/2", "Out Of View", at=(45.4300, 12.3000))
@@ -374,35 +350,123 @@ def test_no_area_uses_the_map_view_when_given(
 
     assert names(answer) == ["In View"]
     assert answer["area_label"] == "in the map view"
-    assert fake_geocoder.queries == []  # type: ignore[attr-defined]
+    assert fake_geocoder.queries == []
 
 
-# --- failures ----------------------------------------------------------------
+# --- model failures and simple search mode ----------------------------------
 
 
-def test_ollama_not_running_is_a_503_with_the_fix(
+def test_a_model_answer_is_llm_mode(
     client: TestClient, venice: Destination, fake_llm: FakeLlm,
+    fake_geocoder: FakeGeocoder,
 ) -> None:
-    fake_llm.error = LlmUnavailable("Start it with: brew services start ollama")
+    fake_llm.intent = SearchIntent(category=Category.CAFE)
 
-    response = client.post(
-        f"/api/destinations/{venice.id}/ask", json={"question": "pizza"}
-    )
+    answer = ask(client, venice, question="coffee")
 
-    assert response.status_code == 503
-    assert "brew services start ollama" in response.json()["detail"]
+    assert answer["mode"] == "llm"
+    assert answer["interpretation"]["category"] == "cafe"
 
 
-def test_an_unreadable_answer_is_a_502(
+@pytest.mark.parametrize(
+    "error",
+    [
+        LlmTimeout("too slow"),
+        LlmError("didn't fit the schema"),
+        LlmError("declined to answer"),
+        RuntimeError("a bug in a provider"),
+    ],
+    ids=["timeout", "unusable", "refusal", "unexpected"],
+)
+def test_a_failing_model_falls_back_to_keywords(
+    client: TestClient, db_session: Session, venice: Destination,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder, error: Exception,
+) -> None:
+    place(db_session, "node/1", "Caffè Florian", category="cafe",
+          tags={"diet:vegan": "yes"})
+    place(db_session, "node/2", "Trattoria", tags={"diet:vegan": "yes"})
+    fake_llm.error = error
+
+    answer = ask(client, venice, question="a vegan café, please")
+
+    assert answer["mode"] == "fallback"
+    assert answer["interpretation"]["category"] == "cafe"
+    assert answer["interpretation"]["features"] == ["vegan"]
+    assert names(answer) == ["Caffè Florian"]
+    assert answer["reply"].startswith("1 café with vegan options")
+
+
+def test_fallback_uses_an_area_only_by_its_exact_name(
+    client: TestClient, db_session: Session, venice: Destination,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
+) -> None:
+    rialto = (45.4380, 12.3358)
+    place(db_session, "node/1", "By The Bridge", at=rialto)
+    place(db_session, "node/2", "Across Town", at=(rialto[0] - 0.03, rialto[1]))
+    fake_llm.error = LlmError("down")
+    fake_geocoder.results = [geocoded("Rialto", rialto)]
+
+    answer = ask(client, venice, question="restaurants near rialto")
+
+    assert names(answer) == ["By The Bridge"]
+    assert answer["area_label"] == "near rialto"
+    assert answer["interpretation"]["area"] == "rialto"
+
+
+def test_fallback_ignores_an_area_that_is_not_a_place_name(
+    client: TestClient, db_session: Session, venice: Destination,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
+) -> None:
+    place(db_session, "node/1", "Somewhere")
+    fake_llm.error = LlmError("down")
+    # the geocoder finds something, but not called exactly that.
+    fake_geocoder.results = [geocoded("Bar Midnight", (45.44, 12.33))]
+
+    answer = ask(client, venice, question="food around midnight")
+
+    assert names(answer) == ["Somewhere"]
+    assert answer["area_label"] == "in Venice"
+    # not shown as understood, and not reported as missing either.
+    assert answer["interpretation"]["area"] is None
+    assert answer["area_found"] is True
+    assert "couldn't find" not in answer["reply"]
+
+
+def test_a_fallback_follow_up_keeps_the_previous_area(
+    client: TestClient, db_session: Session, venice: Destination,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
+) -> None:
+    """the model chose that area last turn, so it needs no exact-name check."""
+    rialto = (45.4380, 12.3358)
+    place(db_session, "node/1", "By The Bridge", at=rialto,
+          tags={"diet:vegan": "yes"})
+    fake_llm.error = LlmError("down")
+    fake_geocoder.results = [geocoded("Ponte di Rialto", rialto)]
+    previous = {"category": "restaurant", "cuisines": [], "features": [],
+                "name_words": [], "area": "Rialto"}
+
+    answer = ask(client, venice, question="only vegan ones", previous=previous)
+
+    assert answer["mode"] == "fallback"
+    assert answer["area_label"] == "near Rialto"
+    assert answer["interpretation"]["features"] == ["vegan"]
+    assert names(answer) == ["By The Bridge"]
+
+
+def test_each_question_logs_one_model_call(
     client: TestClient, venice: Destination, fake_llm: FakeLlm,
+    fake_geocoder: FakeGeocoder, db_session: Session,
 ) -> None:
-    fake_llm.error = LlmError("The assistant gave an answer Pina couldn't read.")
+    from app.models import LlmCall
 
-    response = client.post(
-        f"/api/destinations/{venice.id}/ask", json={"question": "pizza"}
-    )
+    ask(client, venice, question="coffee")
+    fake_llm.error = LlmTimeout("too slow")
+    ask(client, venice, question="coffee")
 
-    assert response.status_code == 502
+    rows = db_session.query(LlmCall).order_by(LlmCall.id).all()
+    assert [(r.provider, r.outcome) for r in rows] == [
+        ("fake", "success"), ("fake", "timeout"),
+    ]
 
 
 def test_a_blank_question_is_a_422(client: TestClient, venice: Destination) -> None:
@@ -446,6 +510,10 @@ def test_clean_intent_drops_the_area_from_name_words() -> None:
     assert cleaned.area == "Belém"
 
 
+def ollama() -> OllamaProvider:
+    return OllamaProvider(model="qwen3:8b", url="http://ollama.test", timeout=15)
+
+
 class _FakeResponse:
     def __init__(self, status_code: int, payload: object) -> None:
         self.status_code = status_code
@@ -472,19 +540,25 @@ def test_ollama_client_reads_a_structured_answer(
             '"features": ["outdoor_seating"], "name_words": ["trattoria"], '
             '"area": "Alfama"}'
         )
-        return _FakeResponse(200, {"message": {"content": content}})
+        return _FakeResponse(200, {
+            "message": {"content": content},
+            "prompt_eval_count": 120, "eval_count": 30,
+        })
 
     monkeypatch.setattr(llm_module.httpx, "post", fake_post)
 
-    intent = OllamaClient().parse("terrace italian in Alfama", "Lisbon", ["italian"])
+    reply = ollama().extract_intent("terrace italian in Alfama", "Lisbon", ["italian"])
 
-    assert intent == SearchIntent(
+    assert reply.intent == SearchIntent(
         category=Category.RESTAURANT, cuisines=["italian"],
         features=[Feature.OUTDOOR_SEATING], name_words=["trattoria"], area="Alfama",
     )
     # no thinking pass, and the cuisine enum is this destination's list.
     assert sent["think"] is False
     assert sent["format"]["properties"]["cuisines"]["items"]["enum"] == ["italian"]
+    assert sent["model"] == "qwen3:8b"
+    # ollama's token counts are kept for the usage log.
+    assert (reply.usage.input_tokens, reply.usage.output_tokens) == (120, 30)
 
 
 def test_ollama_client_rejects_garbage(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -493,7 +567,7 @@ def test_ollama_client_rejects_garbage(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda *a, **k: _FakeResponse(200, {"message": {"content": "not json"}}),
     )
     with pytest.raises(LlmError):
-        OllamaClient().parse("x", "Lisbon", [])
+        ollama().extract_intent("x", "Lisbon", [])
 
 
 def test_ollama_client_reports_it_is_not_running(
@@ -503,8 +577,8 @@ def test_ollama_client_reports_it_is_not_running(
         raise httpx.ConnectError("connection refused")
 
     monkeypatch.setattr(llm_module.httpx, "post", refuse)
-    with pytest.raises(LlmUnavailable, match="brew services start ollama"):
-        OllamaClient().parse("x", "Lisbon", [])
+    with pytest.raises(LlmError, match="brew services start ollama"):
+        ollama().extract_intent("x", "Lisbon", [])
 
 
 def test_ollama_client_reports_a_missing_model(
@@ -513,8 +587,17 @@ def test_ollama_client_reports_a_missing_model(
     monkeypatch.setattr(
         llm_module.httpx, "post", lambda *a, **k: _FakeResponse(404, {})
     )
-    with pytest.raises(LlmUnavailable, match="ollama pull"):
-        OllamaClient().parse("x", "Lisbon", [])
+    with pytest.raises(LlmError, match="ollama pull"):
+        ollama().extract_intent("x", "Lisbon", [])
+
+
+def test_ollama_client_reports_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def slow(*args: object, **kwargs: object) -> None:
+        raise httpx.ReadTimeout("too slow")
+
+    monkeypatch.setattr(llm_module.httpx, "post", slow)
+    with pytest.raises(LlmTimeout):
+        ollama().extract_intent("x", "Lisbon", [])
 
 
 # --- details on the other endpoints ------------------------------------------
@@ -557,7 +640,7 @@ def test_nearby_and_saved_places_carry_details(
 
 def test_a_follow_up_sends_the_previous_search_to_the_model(
     client: TestClient, venice: Destination, fake_llm: FakeLlm,
-    fake_geocoder: object,
+    fake_geocoder: FakeGeocoder,
 ) -> None:
     previous = {"category": "restaurant", "cuisines": ["italian"],
                 "features": [], "name_words": [], "area": None}
@@ -593,7 +676,7 @@ def test_the_prompt_includes_the_previous_search(
 
     monkeypatch.setattr(llm_module.httpx, "post", fake_post)
 
-    OllamaClient().parse(
+    ollama().extract_intent(
         "only vegan ones", "Lisbon", ["italian"],
         previous=SearchIntent(cuisines=["italian"], area="Alfama"),
     )
@@ -605,7 +688,7 @@ def test_the_prompt_includes_the_previous_search(
 
 def test_pina_replies_in_words(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     place(db_session, "node/1", "Da Mario", tags={
         "cuisine": ["italian"], "outdoor_seating": "yes"})
@@ -623,7 +706,7 @@ def test_pina_replies_in_words(
 
 def test_the_reply_is_honest_about_what_was_dropped_or_missing(
     client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: object,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
     place(db_session, "node/1", "Fish", tags={"cuisine": ["seafood"]})
     fake_llm.intent = SearchIntent(
@@ -641,9 +724,11 @@ def test_the_reply_is_honest_about_what_was_dropped_or_missing(
 
 
 def test_the_reply_when_nothing_matches(
-    client: TestClient, venice: Destination, fake_llm: FakeLlm,
-    fake_geocoder: object,
+    client: TestClient, db_session: Session, venice: Destination,
+    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
 ) -> None:
+    # sushi exists here, just not as a café.
+    place(db_session, "node/1", "Sushi Bar", tags={"cuisine": ["sushi"]})
     fake_llm.intent = SearchIntent(category=Category.CAFE, cuisines=["sushi"])
 
     reply = ask(client, venice)["reply"]

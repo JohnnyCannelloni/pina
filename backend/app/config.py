@@ -1,7 +1,9 @@
 """settings, read once from the environment and backend/.env."""
 
 from pathlib import Path
+from typing import Literal, Self
 
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -37,14 +39,33 @@ class Settings(BaseSettings):
     NOMINATIM_URL: str = "https://nominatim.openstreetmap.org/search"
     NOMINATIM_TIMEOUT_SECONDS: float = 15.0
 
-    # --- ask pina (local llm through ollama, see app/llm.py) ---
+    # --- ask pina (see app/llm.py) ---
+
+    #: which model provider ask pina uses: "ollama" (local) or "openai".
+    LLM_PROVIDER: Literal["ollama", "openai"] = "ollama"
+    #: the provider's model name, e.g. "qwen3:8b" or "gpt-6-luna".
+    LLM_MODEL: str = "qwen3:8b"
+    #: hosted providers only. never logged or sent to the frontend.
+    LLM_API_KEY: SecretStr | None = None
+    #: per model call. past this, ask pina answers in simple search mode.
+    LLM_TIMEOUT_SECONDS: float = 15.0
+    #: openai reasoning effort: "none", "low", "medium", "high", ...
+    LLM_REASONING_EFFORT: str = "low"
+
     OLLAMA_URL: str = "http://localhost:11434"
-    #: any pulled model. qwen3:8b takes ~5 s per question on an m1.
-    OLLAMA_MODEL: str = "qwen3:8b"
-    #: includes loading the model on the first question after a break.
-    OLLAMA_TIMEOUT_SECONDS: float = 90.0
     #: how long ollama keeps the model in memory between questions.
     OLLAMA_KEEP_ALIVE: str = "30m"
+
+    @model_validator(mode="after")
+    def hosted_provider_has_a_key(self) -> Self:
+        """fail at startup rather than quietly answering in fallback mode."""
+        if self.LLM_PROVIDER != "ollama" and not (
+            self.LLM_API_KEY and self.LLM_API_KEY.get_secret_value()
+        ):
+            raise ValueError(
+                f"LLM_PROVIDER={self.LLM_PROVIDER} needs LLM_API_KEY in backend/.env"
+            )
+        return self
 
 
 settings = Settings()  # type: ignore[call-arg]  # values come from .env

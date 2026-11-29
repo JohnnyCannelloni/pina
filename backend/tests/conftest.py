@@ -3,7 +3,7 @@
 integration tests against a real postgres (pina_test), with the schema built by
 the real migrations and requests going through fastapi's TestClient. each test
 runs in a transaction that is rolled back. the geocoder, sync runner and
-overpass client are faked, so nothing leaves the machine.
+overpass client are faked, and so is the model, so nothing leaves the machine.
 """
 
 from collections.abc import Callable, Generator
@@ -20,7 +20,9 @@ from app.config import settings
 from app.db import get_db
 from app.main import app
 from app.geocode import GeocodeError, GeocodeResult, get_geocoder
+from app.llm import IntentReply, Usage, get_llm
 from app.models import Destination
+from app.schemas import SearchIntent
 from app.seed import seed
 from app.sync import get_sync_runner
 
@@ -125,6 +127,41 @@ def fake_geocoder() -> Generator[FakeGeocoder, None, None]:
     app.dependency_overrides[get_geocoder] = lambda: fake
     yield fake
     app.dependency_overrides.pop(get_geocoder, None)
+
+
+class FakeLlm:
+    """stands in for a model provider. returns `intent`, or raises `error`."""
+
+    name = "fake"
+    model = "fake-1"
+
+    def __init__(self) -> None:
+        self.intent = SearchIntent()
+        self.error: Exception | None = None
+        self.calls: list[tuple[str, str, list[str]]] = []
+        self.previous: list[SearchIntent | None] = []
+
+    def extract_intent(
+        self,
+        question: str,
+        city: str,
+        cuisines: list[str],
+        previous: SearchIntent | None = None,
+    ) -> IntentReply:
+        self.calls.append((question, city, cuisines))
+        self.previous.append(previous)
+        if self.error is not None:
+            raise self.error
+        return IntentReply(self.intent, Usage(input_tokens=100, output_tokens=20))
+
+
+@pytest.fixture
+def fake_llm() -> Generator[FakeLlm, None, None]:
+    """replace the model provider for one test."""
+    fake = FakeLlm()
+    app.dependency_overrides[get_llm] = lambda: fake
+    yield fake
+    app.dependency_overrides.pop(get_llm, None)
 
 
 class FakeOverpass:

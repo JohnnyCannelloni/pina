@@ -8,6 +8,8 @@ pydantic==2.10.4
 pydantic-settings==2.7.0
 # overpass and nominatim requests, and fastapi's TestClient.
 httpx==0.28.1
+# ask pina's hosted model provider.
+openai==3.60.0
 
 # tests
 pytest==8.3.4
