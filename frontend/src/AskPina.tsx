@@ -277,7 +277,7 @@ function PinaMessage({
           <span />
           <span />
         </span>
-        Thinking… (a few seconds — the model runs on this computer)
+        Thinking…
       </p>
     );
   }
@@ -286,6 +286,11 @@ function PinaMessage({
   return (
     <div className="chat__bubble chat__bubble--pina">
       <p className="chat__reply">{answer.reply}</p>
+      {answer.mode === "fallback" && (
+        <p className="chat__mode" title="The model didn't answer, so Pina matched keywords instead.">
+          Simple search mode
+        </p>
+      )}
       <Understood answer={answer} />
       {current && answer.results.length > 0 && (
         <ResultList

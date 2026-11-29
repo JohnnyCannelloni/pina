@@ -1,22 +1,31 @@
-"""the llm side of ask pina: turn a question into a SearchIntent via ollama.
+"""the model side of ask pina: turn a question into a SearchIntent.
 
 the model never names places. it fills in a search, and app/ask.py runs it
-against osm_places. ollama's structured outputs (`format`, a json schema)
-constrain decoding, so `features` and `cuisines` can only be values the data
-can answer. this is the only file that talks to the model.
+against osm_places. structured outputs (a json schema) constrain the answer,
+so `features` and `cuisines` can only be values the data can answer.
+
+this is the only file that talks to a model. each provider is one class with
+the same methods; LLM_PROVIDER picks one. every call is timed and written to
+llm_calls.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import Protocol
+import time
+from dataclasses import dataclass
+from functools import cache
+from typing import Any, Protocol
 
 import httpx
+import openai
 from pydantic import ValidationError
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.models import Category
+from app.models import Category, LlmCall, LlmOutcome
 from app.schemas import Feature, SearchIntent
 
 logger = logging.getLogger(__name__)
@@ -33,25 +42,56 @@ GENERIC_NAME_WORDS = frozenset(
 MAX_NAME_WORDS = 5
 
 
+#: room for the json answer plus the model's reasoning.
+MAX_OUTPUT_TOKENS = 2000
+
+
+@dataclass(frozen=True)
+class Usage:
+    """token counts, when the provider reports them."""
+
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+
+
 class LlmError(RuntimeError):
-    """the model answered, but not with something usable."""
+    """the model call failed, or the answer was unusable. ask pina falls back."""
+
+    def __init__(self, message: str, usage: Usage | None = None) -> None:
+        super().__init__(message)
+        #: tokens spent anyway, e.g. on an answer that didn't parse.
+        self.usage = usage or Usage()
 
 
-class LlmUnavailable(LlmError):
-    """ollama isn't running or the model isn't pulled. maps to a 503 with the fix."""
+class LlmTimeout(LlmError):
+    """no answer within LLM_TIMEOUT_SECONDS."""
 
 
-class Llm(Protocol):
-    """what app/ask.py needs from a model. tests use a fake."""
+@dataclass(frozen=True)
+class IntentReply:
+    """a provider's answer, before clean_intent."""
 
-    def parse(
+    intent: SearchIntent
+    usage: Usage
+
+
+class LlmProvider(Protocol):
+    """what ask pina needs from a model. one class per provider; tests use a fake."""
+
+    #: e.g. "openai". logged with each call.
+    name: str
+    model: str
+
+    def extract_intent(
         self,
         question: str,
         city: str,
         cuisines: list[str],
         previous: SearchIntent | None = None,
-    ) -> SearchIntent: ...
+    ) -> IntentReply: ...
 
+
+# --- shared by every provider ------------------------------------------------
 
 SYSTEM_PROMPT = """\
 You turn a traveller's request into a search over a map of {city}.
@@ -92,12 +132,28 @@ If the message refines the current search, return the complete updated search an
 If it asks for something unrelated, start a new search."""
 
 
-def _schema(cuisines: list[str]) -> dict[str, object]:
-    """the json schema ollama must follow, with this destination's cuisines.
+def system_prompt(
+    city: str, cuisines: list[str], previous: SearchIntent | None = None
+) -> str:
+    """the instructions, with this destination's cuisines and any previous search."""
+    system = (
+        SYSTEM_PROMPT.format(city=city)
+        + "\n\nAllowed cuisines: "
+        + (", ".join(cuisines) if cuisines else "(none)")
+    )
+    if previous is not None:
+        system += FOLLOW_UP_PROMPT.format(previous=previous.model_dump_json())
+    return system
 
-    hand-written and flat (no $refs), since the cuisine enum is per request
-    and small models follow flat schemas more reliably.
+
+def intent_schema(cuisines: list[str]) -> dict[str, object]:
+    """the json schema the answer must follow, with this destination's cuisines.
+
+    hand-written and flat (no $refs): the cuisine enum is per request, and small
+    models follow flat schemas more reliably. every field is required and no
+    extras are allowed, as openai's strict mode needs.
     """
+    # with no cuisine data, anything goes here and clean_intent drops it.
     cuisine_items: dict[str, object] = (
         {"type": "string", "enum": cuisines} if cuisines else {"type": "string"}
     )
@@ -105,23 +161,30 @@ def _schema(cuisines: list[str]) -> dict[str, object]:
         "type": "object",
         "properties": {
             "category": {
-                "enum": [str(category) for category in Category] + [None]
+                "type": ["string", "null"],
+                "enum": [str(category) for category in Category] + [None],
             },
-            "cuisines": {
-                "type": "array",
-                "items": cuisine_items,
-                # no cuisine data means nothing to choose from.
-                **({} if cuisines else {"maxItems": 0}),
-            },
+            "cuisines": {"type": "array", "items": cuisine_items},
             "features": {
                 "type": "array",
-                "items": {"enum": [str(feature) for feature in Feature]},
+                "items": {"type": "string", "enum": [str(f) for f in Feature]},
             },
             "name_words": {"type": "array", "items": {"type": "string"}},
             "area": {"type": ["string", "null"]},
         },
         "required": ["category", "cuisines", "features", "name_words", "area"],
+        "additionalProperties": False,
     }
+
+
+def parse_intent(content: str, usage: Usage) -> SearchIntent:
+    """the model's json text -> SearchIntent, or LlmError."""
+    try:
+        return SearchIntent.model_validate(json.loads(content))
+    except (TypeError, ValueError, ValidationError) as exc:
+        # ValueError covers bad json and bad enum values.
+        logger.warning("unusable model answer: %r", content[:500])
+        raise LlmError("The model's answer didn't fit the schema.", usage) from exc
 
 
 def clean_intent(raw: SearchIntent, city: str, cuisines: list[str]) -> SearchIntent:
@@ -159,86 +222,226 @@ def clean_intent(raw: SearchIntent, city: str, cuisines: list[str]) -> SearchInt
     )
 
 
-class OllamaClient:
-    """a local ollama server. one http call per question."""
+# --- providers -----------------------------------------------------------------
 
-    def parse(
+
+class OllamaProvider:
+    """a local ollama server, for development. one http call per question."""
+
+    name = "ollama"
+
+    def __init__(self, model: str, url: str, timeout: float) -> None:
+        self.model = model
+        self.url = url
+        self.timeout = timeout
+
+    def extract_intent(
         self,
         question: str,
         city: str,
         cuisines: list[str],
         previous: SearchIntent | None = None,
-    ) -> SearchIntent:
-        system = (
-            SYSTEM_PROMPT.format(city=city)
-            + "\n\nAllowed cuisines: "
-            + (", ".join(cuisines) if cuisines else "(none)")
-        )
-        if previous is not None:
-            system += FOLLOW_UP_PROMPT.format(
-                previous=previous.model_dump_json()
-            )
-
+    ) -> IntentReply:
         body = {
-            "model": settings.OLLAMA_MODEL,
+            "model": self.model,
             "stream": False,
             # skip qwen3's thinking pass; it doubles the wait for no gain here.
             "think": False,
             "keep_alive": settings.OLLAMA_KEEP_ALIVE,
             # deterministic: the same question gives the same search.
             "options": {"temperature": 0},
-            "format": _schema(cuisines),
+            "format": intent_schema(cuisines),
             "messages": [
-                {"role": "system", "content": system},
+                {"role": "system", "content": system_prompt(city, cuisines, previous)},
                 {"role": "user", "content": question},
             ],
         }
 
         try:
             response = httpx.post(
-                f"{settings.OLLAMA_URL}/api/chat",
-                json=body,
-                timeout=settings.OLLAMA_TIMEOUT_SECONDS,
+                f"{self.url}/api/chat", json=body, timeout=self.timeout
             )
-        except httpx.ConnectError as exc:
-            raise LlmUnavailable(
-                "Pina's assistant isn't running. Start it with: "
+        except httpx.TimeoutException as exc:
+            # also the first question after a break, while the model loads.
+            raise LlmTimeout("Ollama took too long to answer.") from exc
+        except httpx.HTTPError as exc:
+            raise LlmError(
+                f"Could not reach Ollama ({exc}). Start it with: "
                 "brew services start ollama"
             ) from exc
-        except httpx.TimeoutException as exc:
-            raise LlmUnavailable(
-                "The assistant took too long to answer. Try again — the first "
-                "question after a break also has to load the model."
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise LlmUnavailable(f"Could not reach the assistant: {exc}") from exc
 
         if response.status_code == 404:
-            raise LlmUnavailable(
-                f"The model {settings.OLLAMA_MODEL} isn't downloaded. "
-                f"Run: ollama pull {settings.OLLAMA_MODEL}"
+            raise LlmError(
+                f"The model {self.model} isn't downloaded. Run: ollama pull {self.model}"
             )
         if response.is_error:
-            raise LlmError(f"The assistant failed (HTTP {response.status_code}).")
+            raise LlmError(f"Ollama failed (HTTP {response.status_code}).")
 
         try:
-            content = response.json()["message"]["content"]
-            raw = SearchIntent.model_validate(json.loads(content))
-        except (KeyError, TypeError, ValueError, ValidationError) as exc:
-            # ValueError covers bad json and bad enum values.
-            logger.warning("unusable LLM answer: %r", response.text[:500])
-            raise LlmError(
-                "The assistant gave an answer Pina couldn't read. "
-                "Try rephrasing the question."
-            ) from exc
+            data = response.json()
+            content = data["message"]["content"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise LlmError("Ollama's response had no answer in it.") from exc
 
-        logger.info("ask %r -> %s", question, raw.model_dump_json())
-        return clean_intent(raw, city, cuisines)
+        usage = Usage(
+            input_tokens=data.get("prompt_eval_count"),
+            output_tokens=data.get("eval_count"),
+        )
+        return IntentReply(parse_intent(content, usage), usage)
 
 
-_client = OllamaClient()
+class OpenAIProvider:
+    """openai's responses api with a strict json schema."""
+
+    name = "openai"
+
+    def __init__(
+        self,
+        model: str,
+        api_key: str,
+        timeout: float,
+        reasoning_effort: str,
+        client: Any = None,
+    ) -> None:
+        self.model = model
+        self.reasoning_effort = reasoning_effort
+        # no sdk retries: on failure ask pina falls back instead of waiting
+        # several timeouts. tests pass a fake client.
+        self.client = client or openai.OpenAI(
+            api_key=api_key, timeout=timeout, max_retries=0
+        )
+
+    def extract_intent(
+        self,
+        question: str,
+        city: str,
+        cuisines: list[str],
+        previous: SearchIntent | None = None,
+    ) -> IntentReply:
+        try:
+            response = self.client.responses.create(
+                model=self.model,
+                instructions=system_prompt(city, cuisines, previous),
+                input=question,
+                reasoning={"effort": self.reasoning_effort},
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": "search_intent",
+                        "schema": intent_schema(cuisines),
+                        "strict": True,
+                    }
+                },
+                max_output_tokens=MAX_OUTPUT_TOKENS,
+                # don't keep questions on openai's side.
+                store=False,
+            )
+        except openai.APITimeoutError as exc:
+            raise LlmTimeout("OpenAI took too long to answer.") from exc
+        except openai.AuthenticationError as exc:
+            # the message would echo part of the key; keep it out of logs.
+            raise LlmError("OpenAI rejected the API key. Check LLM_API_KEY.") from exc
+        except openai.APIStatusError as exc:
+            raise LlmError(f"OpenAI failed (HTTP {exc.status_code}).") from exc
+        except openai.APIError as exc:
+            raise LlmError(f"Could not reach OpenAI ({type(exc).__name__}).") from exc
+
+        usage = Usage(
+            input_tokens=getattr(response.usage, "input_tokens", None),
+            output_tokens=getattr(response.usage, "output_tokens", None),
+        )
+
+        # e.g. "incomplete" when it ran out of output tokens.
+        if response.status != "completed":
+            raise LlmError(f"OpenAI's answer was {response.status}.", usage)
+        for item in response.output:
+            for part in getattr(item, "content", None) or []:
+                if getattr(part, "type", None) == "refusal":
+                    raise LlmError("OpenAI declined to answer.", usage)
+
+        return IntentReply(parse_intent(response.output_text, usage), usage)
 
 
-def get_llm() -> Llm:
+@cache
+def _provider() -> LlmProvider:
+    """built once, from settings."""
+    if settings.LLM_PROVIDER == "openai":
+        # config.py refuses to start without a key for a hosted provider.
+        assert settings.LLM_API_KEY is not None
+        return OpenAIProvider(
+            model=settings.LLM_MODEL,
+            api_key=settings.LLM_API_KEY.get_secret_value(),
+            timeout=settings.LLM_TIMEOUT_SECONDS,
+            reasoning_effort=settings.LLM_REASONING_EFFORT,
+        )
+    return OllamaProvider(
+        model=settings.LLM_MODEL,
+        url=settings.OLLAMA_URL,
+        timeout=settings.LLM_TIMEOUT_SECONDS,
+    )
+
+
+def get_llm() -> LlmProvider:
     """fastapi dependency. tests swap this for a fake."""
-    return _client
+    return _provider()
+
+
+# --- logged calls ------------------------------------------------------------
+
+
+def extract_intent(
+    db: Session,
+    llm: LlmProvider,
+    question: str,
+    city: str,
+    cuisines: list[str],
+    previous: SearchIntent | None = None,
+) -> SearchIntent:
+    """ask the model for a SearchIntent, log the call, and clean the answer.
+
+    raises LlmError (or LlmTimeout) for any failure, so the caller can fall back.
+    """
+    started = time.monotonic()
+    try:
+        reply = llm.extract_intent(question, city, cuisines, previous)
+    except LlmError as exc:
+        outcome = LlmOutcome.TIMEOUT if isinstance(exc, LlmTimeout) else LlmOutcome.ERROR
+        logger.warning("%s %s: %s", llm.name, outcome, exc)
+        _record(db, llm, "extract_intent", started, outcome, exc.usage)
+        raise
+    except Exception as exc:
+        # a bug or an sdk surprise must not take ask pina down.
+        logger.exception("%s crashed", llm.name)
+        _record(db, llm, "extract_intent", started, LlmOutcome.ERROR, Usage())
+        raise LlmError("The model call failed unexpectedly.") from exc
+
+    _record(db, llm, "extract_intent", started, LlmOutcome.SUCCESS, reply.usage)
+    logger.info("ask %r -> %s", question, reply.intent.model_dump_json())
+    return clean_intent(reply.intent, city, cuisines)
+
+
+def _record(
+    db: Session,
+    llm: LlmProvider,
+    operation: str,
+    started: float,
+    outcome: LlmOutcome,
+    usage: Usage,
+) -> None:
+    """write one llm_calls row. a logging failure never fails the answer."""
+    try:
+        db.add(
+            LlmCall(
+                provider=llm.name,
+                model=llm.model,
+                operation=operation,
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                latency_ms=round((time.monotonic() - started) * 1000),
+                outcome=str(outcome),
+            )
+        )
+        db.commit()
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("could not log the %s call", llm.name)

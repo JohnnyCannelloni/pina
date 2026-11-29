@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import ask
 from app.db import get_db
 from app.geocode import GeocodeError, NominatimClient, get_geocoder
-from app.llm import Llm, LlmError, LlmUnavailable, get_llm
+from app.llm import LlmProvider, get_llm
 from app.models import (
     Category,
     Destination,
@@ -264,12 +264,13 @@ def ask_pina(
     destination_id: int,
     payload: AskRequest,
     db: Session = Depends(get_db),
-    llm: Llm = Depends(get_llm),
+    llm: LlmProvider = Depends(get_llm),
     geocoder: NominatimClient = Depends(get_geocoder),
 ) -> AskResponse:
     """ask pina: "italian with outdoor seating near alfama" -> real places.
 
-    1. the llm turns the question into a SearchIntent (app/llm.py).
+    1. the model turns the question into a SearchIntent (app/llm.py), or
+       keywords do if the model fails (app/fallback.py).
     2. a named area is geocoded inside the destination.
     3. sql finds matching places, closest first (app/ask.py).
 
@@ -278,24 +279,23 @@ def ask_pina(
     destination = _get_destination_or_404(db, destination_id)
     destination_box = ask.destination_box(destination)
 
-    try:
-        intent = llm.parse(
-            payload.question,
-            destination.name,
-            ask.cuisines_in(db, destination_box),
-            previous=payload.previous,
-        )
-    except LlmUnavailable as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
-        ) from exc
-    except LlmError as exc:
-        # 502: the model behind us gave a bad answer.
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)
-        ) from exc
+    understood = ask.understand(
+        db,
+        llm,
+        payload.question,
+        destination,
+        ask.cuisines_in(db, destination_box),
+        previous=payload.previous,
+    )
+    intent = understood.intent
 
-    area = ask.resolve_area(intent, destination, payload.viewport, geocoder)
+    area = ask.resolve_area(
+        intent, destination, payload.viewport, geocoder,
+        exact_name=understood.exact_area,
+    )
+    if area.area_ignored:
+        # not a real place name, so don't show it as understood.
+        intent = intent.model_copy(update={"area": None})
     total, results = ask.search(db, destination.id, intent, area.box)
 
     # nothing has every feature? try once without them, and say which were
@@ -308,6 +308,7 @@ def ask_pina(
             dropped = list(intent.features)
 
     return AskResponse(
+        mode=understood.mode,
         reply=ask.describe(intent, area, total, dropped),
         interpretation=intent,
         area_label=area.label,

@@ -1,4 +1,7 @@
-"""ask pina's search: a SearchIntent in, real places out. no llm here.
+"""ask pina's search: a question in, real places out.
+
+understand() gets a SearchIntent from the model (app/llm.py), or from keywords
+when the model fails (app/fallback.py). the rest is plain sql:
 
     inside the search box
     AND ((category AND cuisine) OR name contains a hint word)
@@ -13,14 +16,18 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Literal
 
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import Session
 
+from app import fallback
 from app.geocode import GeocodeError, GeocodeResult, NominatimClient
+from app.llm import LlmError, LlmProvider, clean_intent, extract_intent
 from app.models import Category, Destination, OsmPlace, Place
+from app.fallback import fold
 from app.schemas import BoundingBox, Feature, PlaceDetails, SearchIntent, Suggestion
 
 #: results per answer.
@@ -144,6 +151,41 @@ def to_suggestions(
     ]
 
 
+# --- understanding the question --------------------------------------------
+
+
+@dataclass(frozen=True)
+class Understanding:
+    intent: SearchIntent
+    #: "llm" when the model answered, "fallback" for simple search mode.
+    mode: Literal["llm", "fallback"]
+    #: the area came from keywords, so it must match a place name exactly.
+    exact_area: bool = False
+
+
+def understand(
+    db: Session,
+    llm: LlmProvider,
+    question: str,
+    destination: Destination,
+    cuisines: list[str],
+    previous: SearchIntent | None = None,
+) -> Understanding:
+    """the question as a SearchIntent: from the model, or from keywords if the
+    model fails. never raises because of the model."""
+    try:
+        intent = extract_intent(
+            db, llm, question, destination.name, cuisines, previous
+        )
+        return Understanding(intent, "llm")
+    except LlmError:
+        raw = fallback.parse_question(question, cuisines, previous)
+        intent = clean_intent(raw, destination.name, cuisines)
+        return Understanding(
+            intent, "fallback", exact_area=fallback.area_is_new(intent, previous)
+        )
+
+
 # --- where -------------------------------------------------------------------
 
 
@@ -191,6 +233,9 @@ class SearchArea:
     label: str
     #: false when a named area couldn't be found.
     found: bool = True
+    #: in simple search mode, a named area that isn't exactly a real place
+    #: name is ignored rather than reported as missing.
+    area_ignored: bool = False
 
 
 def _box_around(result: GeocodeResult) -> BoundingBox:
@@ -223,18 +268,21 @@ def resolve_area(
     destination: Destination,
     viewport: BoundingBox | None,
     geocoder: NominatimClient,
+    exact_name: bool = False,
 ) -> SearchArea:
     """decide where to search: named area, then map view, then destination.
 
     if the area can't be found the search still runs wider, with found=False.
+    with exact_name, only a place called exactly that counts, and anything
+    else is ignored: keywords can't tell "near Alfama" from "near midnight".
     """
-    fallback = (
+    default = (
         SearchArea(viewport, "in the map view")
         if viewport is not None
         else SearchArea(destination_box(destination), f"in {destination.name}")
     )
     if intent.area is None:
-        return fallback
+        return default
 
     viewbox = (
         destination.south - AREA_SEARCH_MARGIN,
@@ -251,8 +299,14 @@ def resolve_area(
         # an unreachable geocoder costs precision, not the answer.
         results = []
 
+    if exact_name:
+        wanted = fold(intent.area)
+        results = [r for r in results if fold(r.name) == wanted]
+        if not results:
+            return SearchArea(default.box, default.label, area_ignored=True)
+
     if not results:
-        return SearchArea(fallback.box, fallback.label, found=False)
+        return SearchArea(default.box, default.label, found=False)
 
     found = max(results, key=lambda result: result.importance)
     # the "area" is the city itself (lisbon vs lisboa), so search all of it.

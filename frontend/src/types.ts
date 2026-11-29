@@ -112,6 +112,8 @@ export interface SearchIntent {
 
 /** matches AskResponse in schemas.py. */
 export interface AskResponse {
+  /** "fallback" when the model failed and keywords were used instead. */
+  mode: "llm" | "fallback";
   /** the reply sentence, written by the server from the results. */
   reply: string;
   interpretation: SearchIntent;

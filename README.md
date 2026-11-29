@@ -6,12 +6,12 @@ that you can mark as must-go and pin on a map.
 
 Add a city and Pina fills its map with places from OpenStreetMap. Then ask for
 what you want in plain words, like *"italian with outdoor seating near Alfama"*,
-and follow up with *"only vegan ones"* or *"what about Baixa?"*. Everything runs
-locally and needs no API keys.
+and follow up with *"only vegan ones"* or *"what about Baixa?"*. Locally it
+needs no API keys: Ask Pina runs on Ollama, or on OpenAI with a key.
 
 **Stack:** FastAPI, PostgreSQL, SQLAlchemy, Alembic, React, TypeScript, Vite,
-Leaflet, OpenStreetMap (Nominatim and the Overpass API), and Ollama for the local
-LLM.
+Leaflet, OpenStreetMap (Nominatim and the Overpass API), and Ollama or OpenAI
+for Ask Pina.
 
 ## Features
 
@@ -30,7 +30,7 @@ LLM.
 ## Getting started
 
 You'll need Docker, Python 3.11+, Node 20+ and, for Ask Pina,
-[Ollama](https://ollama.com).
+[Ollama](https://ollama.com) or an OpenAI API key.
 
 **1. Start Postgres** from the repo root:
 
@@ -55,7 +55,10 @@ uvicorn app.main:app --reload --port 8000
 
 API docs are at <http://localhost:8000/docs>.
 
-**3. Set up the local LLM** (only needed for Ask Pina):
+**3. Pick a model for Ask Pina.** Without one, Ask Pina still works in simple
+search mode (see below).
+
+Locally, with Ollama (the default):
 
 ```bash
 brew install ollama
@@ -63,9 +66,19 @@ brew services start ollama
 ollama pull qwen3:8b      # about 5 GB
 ```
 
-To use a different model, set `OLLAMA_MODEL` in `backend/.env`. On an M1,
-`qwen3:8b` answers in about 5 seconds; `qwen3:4b` is faster but a bit less
-accurate.
+On an M1, `qwen3:8b` answers in about 5 seconds; `qwen3:4b` is faster but a bit
+less accurate. Set `LLM_MODEL` in `backend/.env` to change it.
+
+Or with OpenAI, in `backend/.env`:
+
+```bash
+LLM_PROVIDER=openai
+LLM_MODEL=gpt-6-luna
+LLM_API_KEY=sk-...
+```
+
+The key stays on the server. The backend won't start with `LLM_PROVIDER=openai`
+and no key.
 
 **4. Start the frontend** in a second terminal:
 
@@ -109,17 +122,29 @@ python -m app.fill_places --all                # sync every destination
 
 ## How Ask Pina works
 
-1. The local model reads your message and fills in a structured search:
-   category, cuisines, features, name hints and area. Ollama constrains its
-   output to a JSON schema, and the cuisines it can pick are the ones that
-   actually exist in your destination.
+1. The model reads your message and fills in a structured search: category,
+   cuisines, features, name hints and area. Its output is constrained to a JSON
+   schema, and the cuisines it can pick are the ones that actually exist in your
+   destination.
 2. A named area like "Alfama" is looked up inside the destination.
 3. The search runs against the cached places in Postgres, closest first.
 4. Pina's reply is written from the results, so it only says what the data
    shows. Follow-up messages send the previous search along to be refined.
 
-Only [backend/app/llm.py](backend/app/llm.py) talks to the model, so moving to a
-hosted model later means changing that one file.
+Only [backend/app/llm.py](backend/app/llm.py) talks to a model. Each provider
+(Ollama, OpenAI) is one class with the same methods, and `LLM_PROVIDER` and
+`LLM_MODEL` pick one, so trying another model is a settings change and adding a
+provider is one new class.
+
+**Simple search mode.** If the model fails, takes longer than
+`LLM_TIMEOUT_SECONDS` (15 by default) or answers with something unusable, Pina
+falls back to keywords: category words like "café" or "museum", the
+destination's cuisines, and features like "terrace" or "vegan". An area is used
+only when the geocoder knows a place by exactly that name. The chat shows
+"Simple search mode" when this happens.
+
+**Usage log.** Every model call is written to the `llm_calls` table with the
+provider, model, token counts, latency and outcome.
 
 ## Tests
 
@@ -130,8 +155,8 @@ pytest
 ```
 
 The tests run against `pina_test` with the real migrations, and each one is
-rolled back afterwards. The geocoder, the LLM and Overpass are faked, so the
-suite needs no network or Ollama and never touches your own data.
+rolled back afterwards. The geocoder, the model and Overpass are faked, so the
+suite needs no network, Ollama or API key and never touches your own data.
 
 For the frontend:
 
@@ -160,7 +185,8 @@ backend/
     models.py      database tables
     schemas.py     request and response shapes
     ask.py         ask pina's search and replies
-    llm.py         the ollama client
+    llm.py         model providers (ollama, openai) and the usage log
+    fallback.py    simple search mode, without a model
     overpass.py    the overpass query, parsing and the place cache upsert
     sync.py        background syncing per destination
     geocode.py     nominatim lookups

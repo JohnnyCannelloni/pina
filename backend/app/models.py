@@ -260,3 +260,45 @@ class OsmPlace(Base):
         ),
     )
 
+
+
+class LlmOutcome(StrEnum):
+    """how a model call ended. also enforced by ck_llm_calls_outcome."""
+
+    SUCCESS = "success"
+    TIMEOUT = "timeout"
+    #: failed, or answered with something unusable.
+    ERROR = "error"
+
+
+class LlmCall(Base):
+    """one model call: who, how long, how many tokens. written by app/llm.py.
+
+    the usage log, so spend can be estimated from token counts later.
+    """
+
+    __tablename__ = "llm_calls"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    #: e.g. "openai", "ollama".
+    provider: Mapped[str] = mapped_column(String, nullable=False)
+    model: Mapped[str] = mapped_column(String, nullable=False)
+    #: which step asked, e.g. "extract_intent".
+    operation: Mapped[str] = mapped_column(String, nullable=False)
+    # null when the provider didn't report them (e.g. a timeout).
+    input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    latency_ms: Mapped[int] = mapped_column(Integer, nullable=False)
+    outcome: Mapped[str] = mapped_column(String, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "outcome IN ('success', 'timeout', 'error')",
+            name="ck_llm_calls_outcome",
+        ),
+        # today's calls, for a daily budget.
+        Index("ix_llm_calls_created_at", "created_at"),
+    )
