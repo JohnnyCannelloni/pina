@@ -1,0 +1,19 @@
+# keep the build context small, and secrets and local state out of the image.
+.git
+.github
+.vscode
+.claude
+**/.DS_Store
+**/.env
+**/__pycache__
+**/*.py[cod]
+
+backend/.venv
+backend/.pytest_cache
+backend/tests
+
+frontend/node_modules
+frontend/dist
+**/*.tsbuildinfo
+
+NEXT_STEPS.md

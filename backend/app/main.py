@@ -1,18 +1,34 @@
-"""the fastapi app. run with `uvicorn app.main:app --reload`."""
+"""the fastapi app. run with `uvicorn app.main:app --reload`.
+
+in production (see the Dockerfile) it also serves the built frontend, so the
+app and the api share one origin.
+"""
 
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import update
+from starlette.responses import Response
+from starlette.types import Scope
 
 from app import guests
+from app.config import settings
 from app.db import SessionLocal
 from app.models import Destination, SyncState
 from app.routes import router
 
+# without this, python only prints warnings, and the app's own info messages
+# (new guests, cache hits, syncs) never reach the logs. uvicorn's loggers
+# have their own handlers, so nothing is printed twice.
+logging.basicConfig(
+    level=settings.LOG_LEVEL,
+    format="%(levelname)s %(name)s: %(message)s",
+)
 logger = logging.getLogger(__name__)
 
 
@@ -58,10 +74,11 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# vite proxies /api in dev, so this only matters if the frontend runs elsewhere.
+# vite proxies /api in dev and production is one origin, so this only matters
+# if the frontend runs somewhere else.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=settings.cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -74,3 +91,38 @@ app.include_router(router)
 def health() -> dict[str, str]:
     """liveness check that doesn't touch the database."""
     return {"status": "ok"}
+
+
+class FrontendFiles(StaticFiles):
+    """the built frontend, with caching that suits vite's output.
+
+    files under assets/ have a content hash in their names, so browsers and
+    cloudflare can keep them for a year. index.html is checked every time, so
+    a deploy shows up straight away.
+    """
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        response.headers["Cache-Control"] = (
+            "public, max-age=31536000, immutable"
+            if path.startswith("assets/")
+            else "no-cache"
+        )
+        return response
+
+
+def mount_frontend(target: FastAPI, directory: Path) -> bool:
+    """serve the built frontend at /, if it has been built.
+
+    mounted last, so /api, /health and /docs are matched first. returns
+    whether it was mounted.
+    """
+    if not (directory / "index.html").is_file():
+        return False
+    target.mount("/", FrontendFiles(directory=directory, html=True), name="frontend")
+    return True
+
+
+# in dev the folder is usually missing and vite serves the frontend instead.
+if mount_frontend(app, settings.FRONTEND_DIST_DIR):
+    logger.info("serving the frontend from %s", settings.FRONTEND_DIST_DIR)

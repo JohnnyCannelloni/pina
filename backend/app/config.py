@@ -3,7 +3,7 @@
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import SecretStr, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -16,13 +16,29 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    # required: fail at startup rather than on the first query.
+    # required: fail at startup rather than on the first query. hosts like
+    # railway give "postgres://..." or "postgresql://..."; see _psycopg_url.
     DATABASE_URL: str
 
     # used by tests/conftest.py only.
     TEST_DATABASE_URL: str = (
         "postgresql+psycopg://pina:pina@localhost:5432/pina_test"
     )
+
+    # --- serving ---
+
+    #: the built frontend (npm run build). served at / when it exists, so the
+    #: app and the api share one origin in production.
+    FRONTEND_DIST_DIR: Path = BACKEND_DIR.parent / "frontend" / "dist"
+    #: comma-separated origins allowed to call the api from a browser. only
+    #: needed when the frontend runs elsewhere, like vite's dev server.
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    #: a header holding the visitor's real ip, set by a proxy in front of the
+    #: app, e.g. "CF-Connecting-IP" behind cloudflare. empty: the connection's
+    #: address (which uvicorn --proxy-headers takes from x-forwarded-for).
+    CLIENT_IP_HEADER: str = ""
+    #: the app's own log messages (new guests, cache hits, syncs).
+    LOG_LEVEL: str = "INFO"
 
     # --- guests (see app/guests.py) ---
 
@@ -37,8 +53,9 @@ class Settings(BaseSettings):
 
     # --- place data (overpass api) ---
 
-    #: overpass and nominatim both ask clients to identify themselves.
-    USER_AGENT: str = "Pina/0.1 (single-user travel planner; local development)"
+    #: overpass and nominatim both ask clients to identify themselves. in
+    #: production, include the site's url, e.g. "Pina/1.0 (+https://example.com)".
+    USER_AGENT: str = "Pina/0.1 (travel planner; local development)"
 
     #: any overpass api instance. the public one asks for fair use: a query
     #: per destination is fine, bulk scraping isn't.
@@ -92,6 +109,20 @@ class Settings(BaseSettings):
     OLLAMA_URL: str = "http://localhost:11434"
     #: how long ollama keeps the model in memory between questions.
     OLLAMA_KEEP_ALIVE: str = "30m"
+
+    @field_validator("DATABASE_URL", "TEST_DATABASE_URL")
+    @classmethod
+    def _psycopg_url(cls, url: str) -> str:
+        """"postgres://..." -> "postgresql+psycopg://...", the psycopg 3
+        driver this app installs. a url naming a driver is left alone."""
+        for scheme in ("postgres://", "postgresql://"):
+            if url.startswith(scheme):
+                return "postgresql+psycopg://" + url.removeprefix(scheme)
+        return url
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
 
     @model_validator(mode="after")
     def hosted_provider_has_a_key(self) -> Self:
