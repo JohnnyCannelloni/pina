@@ -49,8 +49,18 @@ class Limit:
 
 
 def client_ip(request: Request) -> str:
-    """the caller's ip. behind a proxy, uvicorn's --proxy-headers puts the
-    real one here (only safe when the proxy is the sole way in)."""
+    """the caller's ip.
+
+    with CLIENT_IP_HEADER set (e.g. CF-Connecting-IP behind cloudflare),
+    that header, which the proxy overwrites. otherwise the connection's
+    address; behind a proxy, uvicorn's --proxy-headers takes it from
+    x-forwarded-for. either can be faked by someone who skips the proxy, so
+    these limits slow abuse down; the daily model budget is the backstop.
+    """
+    if settings.CLIENT_IP_HEADER:
+        forwarded = request.headers.get(settings.CLIENT_IP_HEADER, "").strip()
+        if forwarded:
+            return forwarded
     return request.client.host if request.client else "unknown"
 
 

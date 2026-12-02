@@ -19,9 +19,6 @@ from app.config import settings
 
 logger = logging.getLogger(__name__)
 
-#: nominatim requires a user agent that identifies the app.
-USER_AGENT = "Pina/0.1 (single-user travel planner; local development)"
-
 #: several candidates, so the user can pick between e.g. venice, italy and
 #: venice, florida.
 MAX_RESULTS = 5
@@ -187,7 +184,7 @@ class NominatimClient:
             response = httpx.get(
                 settings.NOMINATIM_URL,
                 params=params,
-                headers={"User-Agent": USER_AGENT},
+                headers={"User-Agent": settings.USER_AGENT},
                 timeout=settings.NOMINATIM_TIMEOUT_SECONDS,
                 # nominatim redirects http to https.
                 follow_redirects=True,

@@ -217,6 +217,63 @@ npm run typecheck
 npm run build
 ```
 
+GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs both
+on every pull request and every push to `main`.
+
+## Deploying
+
+Pina ships as one Docker image ([Dockerfile](Dockerfile)): the frontend is
+built, and FastAPI serves it next to the API, so the site is one origin. On
+start, [backend/start.sh](backend/start.sh) runs the migrations, then uvicorn
+on `$PORT`. If a migration fails, the app never becomes healthy and the host
+keeps serving the previous version.
+
+To try the production image locally against your dev database:
+
+```bash
+docker build -t pina .
+docker run -p 8080:8080 --env-file backend/.env \
+  -e DATABASE_URL=postgresql://pina:pina@host.docker.internal:5432/pina pina
+```
+
+Then open <http://localhost:8080>.
+
+### On Railway
+
+1. **Project.** New Project, then Deploy from GitHub repo, then pick this repo.
+   Railway finds the Dockerfile. Add a **PostgreSQL** service to the same
+   project, and put both in the same region.
+2. **Variables** on the app service:
+
+   | Variable | Value |
+   | --- | --- |
+   | `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (any `postgres://` URL is converted for psycopg) |
+   | `LLM_PROVIDER` / `LLM_MODEL` | `openai` / `gpt-6-luna` |
+   | `LLM_API_KEY` | a key from its own OpenAI project, with a monthly budget set there. Mark it sealed. |
+   | `COOKIE_SECURE` | `true` |
+   | `CLIENT_IP_HEADER` | `CF-Connecting-IP`, when Cloudflare proxies the domain |
+   | `USER_AGENT` | `Pina/1.0 (+https://your-domain)` |
+
+3. **Settings** on the app service: healthcheck path `/health`, and **Wait for
+   CI** on, so a push to `main` deploys only after the checks pass.
+4. **Load the demo city** once, from a shell in the running service:
+   `python -m app.seed --cities Lisbon`. Until then, the first guest's demo
+   trip loads Lisbon from Overpass.
+5. **Domain.** In Networking, Generate Domain for a `*.up.railway.app` address,
+   then add your custom domain. Railway shows a CNAME and a TXT record; add
+   both in Cloudflare with the proxy on (orange cloud), and set Cloudflare's
+   SSL/TLS mode to **Full** (Full (Strict) doesn't work with Railway). Point
+   `www` at the root with a Cloudflare redirect.
+
+After that, merging to `main` deploys. To roll back, redeploy an earlier
+deployment from the Railway dashboard; the logs are there too.
+
+**Client IPs.** Rate limits count per IP. Behind Cloudflare, the real address
+is in `CF-Connecting-IP`; without a proxy header, uvicorn takes it from
+`X-Forwarded-For`. Someone who bypasses the proxy can fake either, so the
+per-IP limits only slow abuse down. The daily model budget and the OpenAI
+project's own budget are what cap the cost.
+
 ## Handy commands
 
 | Command | What it does |
@@ -248,11 +305,13 @@ backend/
     demo_trip.json the trip every new guest starts with
   alembic/         migrations
   tests/
+  start.sh         the container's entry point: migrate, then serve
 frontend/
   src/
     AskPina.tsx    the chat
     MapView.tsx    the map
     ...
+Dockerfile         the production image
 ```
 
 ## Not built yet
