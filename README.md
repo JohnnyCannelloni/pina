@@ -165,6 +165,38 @@ only when the geocoder knows a place by exactly that name. The chat shows
 **Usage log.** Every model call is written to the `llm_calls` table with the
 provider, model, token counts, latency and outcome.
 
+## Limits and costs
+
+A public link mustn't run up model costs or break OpenStreetMap's fair-use
+rules. All the numbers below are settings in
+[backend/app/config.py](backend/app/config.py).
+
+- **Answer cache.** The model's understanding of a first question is kept for
+  24 hours (`intent_cache`), keyed by the destination's area, the question
+  (case and punctuation ignored) and the model. Every guest's copy of Lisbon
+  shares it, so a popular question costs one model call a day. The search
+  itself still runs on every request, so results are always fresh. Follow-ups
+  aren't cached. A hit is logged in `llm_calls` as `cache_hit`.
+- **Daily budget.** Today's spend is estimated from `llm_calls` tokens and the
+  model's price (`LLM_INPUT_USD_PER_MTOK`, `LLM_OUTPUT_USD_PER_MTOK`). Above
+  `LLM_DAILY_BUDGET_USD` ($1), Ask Pina answers in simple search mode until
+  midnight UTC.
+- **Rate limits,** counted in Postgres (`rate_events`, with IPs stored hashed).
+  Past one, the request gets a 429 with a readable message and `Retry-After`:
+
+  | What | Limit |
+  | --- | --- |
+  | Ask Pina | 10 a minute and 100 a day, per guest and per IP |
+  | Adding a destination | 3 a day per guest, 20 a day across the app |
+  | New guests | 50 a day per IP |
+  | Place search (`/geocode`) | 30 an hour per IP |
+
+- **Nominatim.** Calls are queued at most one a second, as the public server
+  asks.
+
+Expired guests, rate events and cache entries are deleted at startup, or with
+`python -m app.guests cleanup`.
+
 ## Tests
 
 ```bash
@@ -210,6 +242,8 @@ backend/
     sync.py        background syncing per destination
     geocode.py     nominatim lookups
     guests.py      guest cookies, ownership checks, demo trip, cleanup
+    limits.py      rate limits
+    intent_cache.py  reusing the model's understanding of a question
     seed.py        load cities' places ahead of time
     demo_trip.json the trip every new guest starts with
   alembic/         migrations

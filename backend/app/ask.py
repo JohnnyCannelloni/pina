@@ -14,6 +14,7 @@ only about a third of restaurants have a cuisine tag, so name words
 
 from __future__ import annotations
 
+import logging
 import math
 import re
 from collections.abc import Iterable, Mapping
@@ -23,12 +24,21 @@ from typing import Literal
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from app import fallback
+from app import fallback, intent_cache
 from app.geocode import GeocodeError, GeocodeResult, NominatimClient
-from app.llm import LlmError, LlmProvider, clean_intent, extract_intent
+from app.llm import (
+    LlmError,
+    LlmProvider,
+    clean_intent,
+    extract_intent,
+    over_budget,
+    record_cache_hit,
+)
 from app.models import Category, Destination, OsmPlace, Place
 from app.fallback import fold
 from app.schemas import BoundingBox, Feature, PlaceDetails, SearchIntent, Suggestion
+
+logger = logging.getLogger(__name__)
 
 #: results per answer.
 RESULT_LIMIT = 25
@@ -171,19 +181,51 @@ def understand(
     cuisines: list[str],
     previous: SearchIntent | None = None,
 ) -> Understanding:
-    """the question as a SearchIntent: from the model, or from keywords if the
-    model fails. never raises because of the model."""
+    """the question as a SearchIntent: from the cache, the model, or keywords.
+
+    1. a first question someone already asked about this area comes from
+       intent_cache, with no model call.
+    2. over today's budget, the model is skipped.
+    3. otherwise the model answers, and a first question's answer is cached.
+    keywords (simple search mode) cover a skipped or failed model. never
+    raises because of the model.
+    """
+    key = None
+    if previous is None:
+        key = intent_cache.cache_key(destination, question, llm.name, llm.model)
+        cached = intent_cache.get(db, key)
+        if cached is not None:
+            record_cache_hit(db, llm, "extract_intent")
+            return Understanding(cached, "llm")
+
+    if over_budget(db):
+        logger.info("over today's model budget; answering with keywords")
+        return _by_keywords(question, destination, cuisines, previous)
+
     try:
         intent = extract_intent(
             db, llm, question, destination.name, cuisines, previous
         )
-        return Understanding(intent, "llm")
     except LlmError:
-        raw = fallback.parse_question(question, cuisines, previous)
-        intent = clean_intent(raw, destination.name, cuisines)
-        return Understanding(
-            intent, "fallback", exact_area=fallback.area_is_new(intent, previous)
-        )
+        return _by_keywords(question, destination, cuisines, previous)
+
+    if key is not None:
+        intent_cache.put(db, key, intent)
+    return Understanding(intent, "llm")
+
+
+def _by_keywords(
+    question: str,
+    destination: Destination,
+    cuisines: list[str],
+    previous: SearchIntent | None,
+) -> Understanding:
+    """simple search mode: keywords only, no model."""
+    raw = fallback.parse_question(question, cuisines, previous)
+    intent = clean_intent(raw, destination.name, cuisines)
+    return Understanding(
+        intent, "fallback", exact_area=fallback.area_is_new(intent, previous)
+    )
 
 
 # --- where -------------------------------------------------------------------

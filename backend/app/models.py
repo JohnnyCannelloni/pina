@@ -343,6 +343,8 @@ class LlmOutcome(StrEnum):
     TIMEOUT = "timeout"
     #: failed, or answered with something unusable.
     ERROR = "error"
+    #: answered from intent_cache; no model call, no tokens.
+    CACHE_HIT = "cache_hit"
 
 
 class LlmCall(Base):
@@ -370,9 +372,56 @@ class LlmCall(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "outcome IN ('success', 'timeout', 'error')",
+            "outcome IN ('success', 'timeout', 'error', 'cache_hit')",
             name="ck_llm_calls_outcome",
         ),
         # today's calls, for a daily budget.
         Index("ix_llm_calls_created_at", "created_at"),
+    )
+
+
+class RateEvent(Base):
+    """one counted action, for rate limits (app/limits.py).
+
+    a limit counts the rows for a bucket and subject inside a time window.
+    rows older than the longest window are deleted at startup.
+    """
+
+    __tablename__ = "rate_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: what was done, e.g. "ask", "destination", "guest", "geocode".
+    bucket: Mapped[str] = mapped_column(String, nullable=False)
+    #: who did it: "owner:<id>", "ip:<sha-256>" or "all".
+    subject: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        Index("ix_rate_events_lookup", "bucket", "subject", "created_at"),
+        Index("ix_rate_events_created_at", "created_at"),
+    )
+
+
+class IntentCacheEntry(Base):
+    """a model's understanding of a first question, reused for 24 hours.
+
+    keyed by the destination's area, the normalized question and the model,
+    so every guest's copy of the same city shares it (app/intent_cache.py).
+    """
+
+    __tablename__ = "intent_cache"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: hex sha-256 of the key parts.
+    key: Mapped[str] = mapped_column(String, nullable=False)
+    #: the cleaned SearchIntent, as json.
+    intent: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("key", name="uq_intent_cache_key"),
     )

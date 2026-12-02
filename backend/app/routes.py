@@ -24,7 +24,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
-from app import ask
+from app import ask, limits
 from app.db import get_db
 from app.geocode import GeocodeError, NominatimClient, get_geocoder
 from app.guests import get_current_owner, get_owned_destination, get_owned_trip
@@ -265,6 +265,8 @@ def ask_pina(
     destination_id: int,
     payload: AskRequest,
     destination: Destination = Depends(get_owned_destination),
+    # after the ownership check, so a 404 isn't counted.
+    _: None = Depends(limits.limit_ask),
     db: Session = Depends(get_db),
     llm: LlmProvider = Depends(get_llm),
     geocoder: NominatimClient = Depends(get_geocoder),
@@ -395,6 +397,7 @@ def _coverage_for(db: Session, bbox: BoundingBox) -> Coverage:
 @router.get("/geocode", response_model=list[GeocodeCandidate])
 def geocode(
     q: Annotated[str, Query(min_length=1, description="A place name to look up.")],
+    _: None = Depends(limits.limit_geocode),
     geocoder: NominatimClient = Depends(get_geocoder),
 ) -> list[GeocodeCandidate]:
     """candidate destinations for a typed name. several, so the user picks."""
@@ -426,6 +429,9 @@ def create_destination(
 
     returns straight away with sync_state='pending'.
     """
+    # each new destination can mean an overpass query.
+    limits.check_destination_add(db, trip.owner_id)
+
     # shrink an oversized geocoder box, see MAX_DESTINATION_SPAN_DEGREES.
     south, west, north, east = clamp_area(
         payload.latitude,
@@ -462,6 +468,7 @@ def create_destination(
         raise
 
     db.refresh(destination)
+    limits.record_destination_add(db, trip.owner_id)
 
     # runs after the response is sent: one overpass query for this box, or
     # none if another synced destination already covers it.

@@ -41,12 +41,12 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
             "reset %s destination(s) left mid-sync by a previous run", recovered
         )
 
-    # guests idle for GUEST_INACTIVE_DAYS go, with their trips. also available
-    # as `python -m app.guests cleanup` for a scheduler.
+    # guests idle for GUEST_INACTIVE_DAYS go, with their trips, plus expired
+    # rate events and cache entries. also `python -m app.guests cleanup`.
     with SessionLocal() as db:
-        removed = guests.cleanup(db)
+        removed = guests.cleanup_all(db)
     if removed:
-        logger.info("deleted %s idle guest(s)", removed)
+        logger.info("cleanup: %s", removed)
 
     yield
 

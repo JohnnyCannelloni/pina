@@ -15,12 +15,14 @@ import json
 import logging
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import cache
 from typing import Any, Protocol
 
 import httpx
 import openai
 from pydantic import ValidationError
+from sqlalchemy import func, select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -418,6 +420,36 @@ def extract_intent(
     _record(db, llm, "extract_intent", started, LlmOutcome.SUCCESS, reply.usage)
     logger.info("ask %r -> %s", question, reply.intent.model_dump_json())
     return clean_intent(reply.intent, city, cuisines)
+
+
+def record_cache_hit(db: Session, llm: LlmProvider, operation: str) -> None:
+    """log an answer served from intent_cache: no tokens, nothing spent."""
+    _record(db, llm, operation, time.monotonic(), LlmOutcome.CACHE_HIT, Usage())
+
+
+def spend_today(db: Session, now: datetime | None = None) -> float:
+    """estimated usd spent on models since midnight utc, from llm_calls.
+
+    tokens times the prices in settings; failed calls count too, since
+    their tokens were paid for.
+    """
+    now = now or datetime.now(UTC)
+    midnight = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    input_tokens, output_tokens = db.execute(
+        select(
+            func.coalesce(func.sum(LlmCall.input_tokens), 0),
+            func.coalesce(func.sum(LlmCall.output_tokens), 0),
+        ).where(LlmCall.created_at >= midnight)
+    ).one()
+    return (
+        input_tokens * settings.LLM_INPUT_USD_PER_MTOK
+        + output_tokens * settings.LLM_OUTPUT_USD_PER_MTOK
+    ) / 1_000_000
+
+
+def over_budget(db: Session, now: datetime | None = None) -> bool:
+    """whether today's spend has reached LLM_DAILY_BUDGET_USD."""
+    return spend_today(db, now) >= settings.LLM_DAILY_BUDGET_USD
 
 
 def _record(

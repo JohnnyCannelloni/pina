@@ -134,7 +134,8 @@ export function AskPina({
       settle({ answer: response });
       onAnswer(response);
     } catch (caught) {
-      // the 503 message includes the fix, so show it as-is.
+      // server messages are written for people (e.g. a 429's "try again in
+      // a moment"), so show them as-is.
       settle({
         error: caught instanceof Error ? caught.message : "Could not ask.",
       });

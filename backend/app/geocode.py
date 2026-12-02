@@ -1,13 +1,16 @@
 """geocoding through nominatim: city names, and areas inside a destination.
 
-nominatim's usage policy allows light, on-demand lookups only, so it's called
-once per added destination or ask pina area. bulk place data comes from
-geofabrik instead (app/extract.py).
+nominatim's usage policy allows light, on-demand lookups only, at most one a
+second: it's called once per added destination or ask pina area, calls queue
+for their turn (see _wait_turn), and /geocode is rate limited per ip. bulk
+place data comes from overpass instead (app/overpass.py).
 """
 
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from dataclasses import dataclass
 
 import httpx
@@ -124,6 +127,26 @@ def parse_results(payload: object) -> list[GeocodeResult]:
     return results
 
 
+# one nominatim call at a time, NOMINATIM_MIN_INTERVAL_SECONDS apart, across
+# every request this process handles. module-level names, so tests can swap
+# the clock and sleep.
+_turn_lock = threading.Lock()
+_last_call: float | None = None
+_clock = time.monotonic
+_sleep = time.sleep
+
+
+def _wait_turn() -> None:
+    """block until the previous nominatim call is far enough in the past."""
+    global _last_call
+    with _turn_lock:
+        if _last_call is not None:
+            wait = _last_call + settings.NOMINATIM_MIN_INTERVAL_SECONDS - _clock()
+            if wait > 0:
+                _sleep(wait)
+        _last_call = _clock()
+
+
 class NominatimClient:
     """looks up places by name. no cache: it's called rarely."""
 
@@ -144,6 +167,7 @@ class NominatimClient:
         if not cleaned:
             return []
 
+        _wait_turn()
         logger.info("geocoding %r", cleaned)
 
         params: dict[str, str | int] = {
