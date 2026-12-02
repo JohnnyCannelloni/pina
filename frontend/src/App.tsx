@@ -65,15 +65,15 @@ export function App() {
     );
   }
 
-  // migrated but not seeded.
+  // every new guest gets the demo trip, so this is rare: e.g. a trip
+  // claimed away with `python -m app.guests claim-local`.
   if (!trip) {
     return (
       <main className="page">
         <div className="empty" role="status">
           <p className="empty__title">No trips yet.</p>
           <p className="empty__hint">
-            Seed the database from the backend directory:{" "}
-            <code>python -m app.seed</code>
+            Clear this site's cookies and reload to start a new demo trip.
           </p>
         </div>
       </main>

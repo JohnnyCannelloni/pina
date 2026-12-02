@@ -72,7 +72,11 @@ async function extractErrorMessage(response: Response): Promise<string> {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(`${BASE_URL}${path}`, init);
+    // same-origin: send the guest cookie that identifies whose trips these are.
+    response = await fetch(`${BASE_URL}${path}`, {
+      credentials: "same-origin",
+      ...init,
+    });
   } catch {
     // fetch only rejects on network failure; locally that means uvicorn is down.
     throw new ApiError(

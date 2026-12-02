@@ -52,6 +52,7 @@ interface Turn {
   error: string | null;
 }
 
+/** shown when the destination has no suggested questions of its own. */
 const EXAMPLES = [
   "Italian with outdoor seating",
   "a vegan café",
@@ -175,7 +176,10 @@ export function AskPina({
           </p>
           <p className="ask__examples">
             Try:{" "}
-            {EXAMPLES.map((example) => (
+            {(destination.suggested_questions.length > 0
+              ? destination.suggested_questions
+              : EXAMPLES
+            ).map((example) => (
               <button
                 key={example}
                 type="button"

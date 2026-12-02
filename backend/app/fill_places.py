@@ -43,7 +43,7 @@ def _list_destinations() -> None:
     with SessionLocal() as db:
         rows = list(db.scalars(select(Destination).order_by(Destination.id)))
         if not rows:
-            print("No destinations. Run `python -m app.seed` first.")
+            print("No destinations yet. Add one in the app.")
             return
 
         print(f"{'id':>3}  {'name':<24} {'state':<9} {'places':>7}")

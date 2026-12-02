@@ -9,7 +9,14 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from app.models import Category, PlaceSource, SyncState
 
@@ -123,6 +130,13 @@ class DestinationRead(BaseModel):
     sync_state: SyncState
     sync_error: str | None
     synced_at: datetime | None
+    #: example questions shown as chips in ask pina (the demo trip has some).
+    suggested_questions: list[str] = []
+
+    @field_validator("suggested_questions", mode="before")
+    @classmethod
+    def _none_is_empty(cls, value: object) -> object:
+        return [] if value is None else value
 
 
 class DestinationDetail(DestinationRead):

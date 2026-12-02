@@ -2,16 +2,17 @@
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import sync as sync_module
-from app.models import Destination, OsmPlace, Place, SyncState
+from app.models import Destination, OsmArea, OsmPlace, Place, SyncState
 from app.overpass import MAX_SPAN_DEGREES, OverpassError
 from app.sync import (
     MAX_DESTINATION_SPAN_DEGREES,
     UNEXPECTED_ERROR,
     clamp_area,
+    record_area,
     sync_destination,
 )
 from tests.conftest import FakeOverpass
@@ -80,13 +81,38 @@ def test_a_sync_fills_the_cache_and_ends_ready(
     assert nearby["coverage"] == "covered"
 
 
-def test_an_area_already_synced_is_not_queried_again(
+def load_area(db: Session, destination: Destination) -> None:
+    """record the destination's box as already loaded."""
+    record_area(
+        db, destination.name,
+        destination.south, destination.west, destination.north, destination.east,
+    )
+    db.commit()
+
+
+def test_a_sync_records_its_area(
     db_session: Session,
     venice: Destination,
     sync_session_factory: sessionmaker[Session],
     fake_overpass: FakeOverpass,
 ) -> None:
-    venice.sync_state = SyncState.READY
+    fake_overpass.elements = elements_in_venice()
+
+    run(venice, sync_session_factory, fake_overpass)
+
+    [area] = db_session.scalars(select(OsmArea)).all()
+    assert (area.label, area.south, area.west, area.north, area.east) == (
+        "Venice", venice.south, venice.west, venice.north, venice.east,
+    )
+
+
+def test_an_area_already_loaded_is_not_queried_again(
+    db_session: Session,
+    venice: Destination,
+    sync_session_factory: sessionmaker[Session],
+    fake_overpass: FakeOverpass,
+) -> None:
+    load_area(db_session, venice)
     inside = Destination(
         trip_id=venice.trip_id, name="San Polo", osm_ref="relation/1",
         latitude=45.438, longitude=12.330,
@@ -107,7 +133,7 @@ def test_a_partly_overlapping_area_is_queried(
     sync_session_factory: sessionmaker[Session],
     fake_overpass: FakeOverpass,
 ) -> None:
-    venice.sync_state = SyncState.READY
+    load_area(db_session, venice)
     across_the_edge = Destination(
         trip_id=venice.trip_id, name="Mestre", osm_ref="relation/2",
         latitude=45.49, longitude=12.24,
@@ -189,6 +215,9 @@ def test_re_syncing_updates_places_in_place(
     renamed = elements_in_venice()
     renamed[0]["tags"]["name"] = "Da Mario Nuovo"
     fake_overpass.elements = renamed
+    # forget the area, or the second sync would skip overpass.
+    db_session.execute(delete(OsmArea))
+    db_session.commit()
     run(venice, sync_session_factory, fake_overpass)
 
     db_session.expire_all()
