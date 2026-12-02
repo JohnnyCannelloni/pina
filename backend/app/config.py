@@ -24,6 +24,17 @@ class Settings(BaseSettings):
         "postgresql+psycopg://pina:pina@localhost:5432/pina_test"
     )
 
+    # --- guests (see app/guests.py) ---
+
+    #: the cookie that identifies a guest. it holds a random token.
+    GUEST_COOKIE_NAME: str = "pina_guest"
+    #: send the cookie over https only. true in production, false for local http.
+    COOKIE_SECURE: bool = False
+    #: guests unseen for this long are deleted with all their trips.
+    GUEST_INACTIVE_DAYS: int = 14
+    #: how often a guest's last_seen_at (and cookie expiry) is refreshed.
+    GUEST_TOUCH_INTERVAL_MINUTES: int = 60
+
     # --- place data (overpass api) ---
 
     #: overpass and nominatim both ask clients to identify themselves.

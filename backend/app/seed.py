@@ -1,66 +1,115 @@
-"""seed a starter trip (italy -> venice). run with `python -m app.seed`.
+"""load cities' places ahead of time, so guests never wait on overpass.
 
-idempotent, so it's safe to run more than once. the tests call it too.
+    python -m app.seed --cities Lisbon Rome Barcelona
+
+for each city: one nominatim lookup for its box, one overpass query for its
+places, then the box is recorded in osm_areas. a city whose area is already
+loaded is skipped, so it's safe to run again (e.g. on every deploy).
 """
 
-from sqlalchemy import select
+from __future__ import annotations
+
+import argparse
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
 from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
-from app.models import Destination, Trip
+from app.geocode import GeocodeError, NominatimClient, get_geocoder
+from app.overpass import (
+    OverpassError,
+    check_box,
+    get_overpass,
+    parse_elements,
+    store_places,
+)
+from app.sync import PlaceSource, clamp_area, covering_area, record_area
 
-TRIP_NAME = "Italy"
-DESTINATION_NAME = "Venice"
+logger = logging.getLogger(__name__)
 
-# map centre, roughly the rialto.
-VENICE_LATITUDE = 45.4408
-VENICE_LONGITUDE = 12.3155
-
-# same half-span migration 0003 used for its backfill. hardcoded so seeding
-# works offline; other destinations get their area from the geocoder.
-VENICE_HALF_SPAN = 0.06
+#: nominatim's usage policy: at most one request a second.
+SECONDS_BETWEEN_CITIES = 1.0
 
 
-def seed(db: Session) -> Destination:
-    """make sure italy -> venice exists and return venice. the caller commits."""
-    trip = db.scalar(select(Trip).where(Trip.name == TRIP_NAME))
-    if trip is None:
-        trip = Trip(name=TRIP_NAME)
-        db.add(trip)
-        # flush to get trip.id without committing a half-seeded trip.
-        db.flush()
+@dataclass(frozen=True)
+class SeedResult:
+    city: str
+    #: "loaded", "skipped" (already loaded) or "failed".
+    outcome: str
+    detail: str
 
-    destination = db.scalar(
-        select(Destination).where(
-            Destination.trip_id == trip.id,
-            Destination.name == DESTINATION_NAME,
-        )
+
+def seed_city(
+    db: Session,
+    city: str,
+    geocoder: NominatimClient,
+    overpass: PlaceSource,
+) -> SeedResult:
+    """load one city's places, unless its area already is. commits."""
+    try:
+        matches = geocoder.search(city, limit=1)
+    except GeocodeError as exc:
+        return SeedResult(city, "failed", str(exc))
+    if not matches:
+        return SeedResult(city, "failed", "No such place.")
+
+    match = matches[0]
+    # the same clamp as an added destination, so the box fits one query.
+    box = clamp_area(
+        match.latitude, match.longitude,
+        match.south, match.west, match.north, match.east,
     )
-    if destination is None:
-        destination = Destination(
-            trip_id=trip.id,
-            name=DESTINATION_NAME,
-            latitude=VENICE_LATITUDE,
-            longitude=VENICE_LONGITUDE,
-            south=VENICE_LATITUDE - VENICE_HALF_SPAN,
-            north=VENICE_LATITUDE + VENICE_HALF_SPAN,
-            west=VENICE_LONGITUDE - VENICE_HALF_SPAN,
-            east=VENICE_LONGITUDE + VENICE_HALF_SPAN,
-        )
-        db.add(destination)
-        db.flush()
+    if covering_area(db, *box) is not None:
+        return SeedResult(city, "skipped", f"{match.name} is already loaded.")
 
-    return destination
+    try:
+        check_box(*box)
+        written = store_places(db, parse_elements(overpass.fetch(*box)))
+    except OverpassError as exc:
+        db.rollback()
+        return SeedResult(city, "failed", str(exc))
+
+    record_area(db, match.name, *box)
+    db.commit()
+    return SeedResult(city, "loaded", f"{written} places for {match.name}.")
+
+
+def seed(
+    cities: list[str],
+    session_factory: Callable[[], Session] = SessionLocal,
+    geocoder: NominatimClient | None = None,
+    overpass: PlaceSource | None = None,
+    pause: Callable[[float], None] = time.sleep,
+) -> list[SeedResult]:
+    """seed each city in turn, pausing between them for nominatim."""
+    geocoder = geocoder or get_geocoder()
+    overpass = overpass or get_overpass()
+    results = []
+    with session_factory() as db:
+        for index, city in enumerate(cities):
+            if index:
+                pause(SECONDS_BETWEEN_CITIES)
+            results.append(seed_city(db, city, geocoder, overpass))
+    return results
 
 
 def main() -> None:
-    with SessionLocal() as db:
-        destination = seed(db)
-        db.commit()
-        print(
-            f"Seeded: {TRIP_NAME} -> {DESTINATION_NAME} "
-            f"(trip_id={destination.trip_id}, destination_id={destination.id})"
-        )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--cities", nargs="+", required=True, metavar="CITY",
+        help='e.g. --cities Lisbon Rome "New York"',
+    )
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+    results = seed(args.cities)
+    for result in results:
+        print(f"{result.city:<20} {result.outcome:<8} {result.detail}")
+    if any(result.outcome == "failed" for result in results):
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

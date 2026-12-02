@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import SessionLocal
-from app.models import Destination, SyncState
+from app.models import Destination, OsmArea, SyncState
 from app.overpass import (
     MAX_SPAN_DEGREES,
     OverpassError,
@@ -69,24 +69,31 @@ def clamp_area(
     return south, west, north, east
 
 
-def _covering_destination(db: Session, destination: Destination) -> Destination | None:
-    """another synced destination whose box fully contains this one, if any.
+def covering_area(
+    db: Session, south: float, west: float, north: float, east: float
+) -> OsmArea | None:
+    """a loaded area that fully contains this box, if any.
 
-    osm_places is shared by every destination and user, so a city someone
+    osm_places is shared by every destination and owner, so a city someone
     already loaded needs no second query.
     """
     return db.scalar(
-        select(Destination)
+        select(OsmArea)
         .where(
-            Destination.id != destination.id,
-            Destination.sync_state == SyncState.READY,
-            Destination.south <= destination.south,
-            Destination.west <= destination.west,
-            Destination.north >= destination.north,
-            Destination.east >= destination.east,
+            OsmArea.south <= south,
+            OsmArea.west <= west,
+            OsmArea.north >= north,
+            OsmArea.east >= east,
         )
         .limit(1)
     )
+
+
+def record_area(
+    db: Session, label: str, south: float, west: float, north: float, east: float
+) -> None:
+    """remember that this box's places are loaded. the caller commits."""
+    db.add(OsmArea(label=label, south=south, west=west, north=north, east=east))
 
 
 def sync_destination(
@@ -117,16 +124,23 @@ def sync_destination(
                 logger.warning("sync: destination %s is gone", destination_id)
                 return
 
-            covering = _covering_destination(db, destination)
+            covering = covering_area(
+                db,
+                destination.south,
+                destination.west,
+                destination.north,
+                destination.east,
+            )
             if covering is not None:
                 destination.sync_state = SyncState.READY
                 destination.sync_error = None
                 destination.synced_at = datetime.now(UTC)
                 db.commit()
                 logger.info(
-                    "sync destination %s ready: already covered by destination %s",
+                    "sync destination %s ready: already covered by area %s (%s)",
                     destination_id,
                     covering.id,
+                    covering.label,
                 )
                 return
 
@@ -145,6 +159,7 @@ def sync_destination(
                 check_box(*box)
                 rows = parse_elements(client.fetch(*box))
                 written = store_places(db, rows)
+                record_area(db, destination.name, *box)
 
                 # the destination may have been deleted while we were fetching.
                 destination = _reload_destination(db, destination_id)

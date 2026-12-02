@@ -1,0 +1,28 @@
+{
+  "trip": "Weekend in Lisbon",
+  "destinations": [
+    {
+      "name": "Lisboa",
+      "osm_ref": "relation/5400890",
+      "latitude": 38.7077507,
+      "longitude": -9.1365919,
+      "south": 38.6913994,
+      "west": -9.2298356,
+      "north": 38.7967584,
+      "east": -9.0863328,
+      "suggested_questions": [
+        "best sushi near Alfama",
+        "a café with outdoor seating in Baixa",
+        "museums in Belém"
+      ],
+      "places": [
+        {"source_ref": "node/398922337", "must_go": true},
+        {"source_ref": "node/2503432815", "must_go": true},
+        {"source_ref": "node/1952693681", "must_go": false},
+        {"source_ref": "node/10959406906", "must_go": false},
+        {"source_ref": "node/14243536001", "must_go": false},
+        {"source_ref": "node/5150663698", "must_go": false}
+      ]
+    }
+  ]
+}

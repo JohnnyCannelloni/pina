@@ -16,14 +16,15 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Connection, Engine, create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
+from app import main as main_module
 from app.config import settings
 from app.db import get_db
-from app.main import app
 from app.geocode import GeocodeError, GeocodeResult, get_geocoder
+from app.guests import hash_token
 from app.llm import IntentReply, Usage, get_llm
-from app.models import Destination
+from app.main import app
+from app.models import Destination, Owner, Trip
 from app.schemas import SearchIntent
-from app.seed import seed
 from app.sync import get_sync_runner
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -90,12 +91,54 @@ def sync_session_factory(db_connection: Connection) -> sessionmaker[Session]:
     return _session_factory(db_connection)
 
 
-@pytest.fixture
-def venice(db_session: Session) -> Destination:
-    """italy -> venice, created by the real seed."""
-    destination = seed(db_session)
-    db_session.commit()
+#: the cookie token of the test client's guest.
+OWNER_TOKEN = "test-owner-token"
+
+# map centre, roughly the rialto, and the area around it.
+VENICE_LATITUDE = 45.4408
+VENICE_LONGITUDE = 12.3155
+VENICE_HALF_SPAN = 0.06
+
+
+def make_owner(db: Session, token: str) -> Owner:
+    """a guest owner whose cookie is `token`."""
+    owner = Owner(token_hash=hash_token(token))
+    db.add(owner)
+    db.commit()
+    return owner
+
+
+def add_venice(db: Session, owner: Owner) -> Destination:
+    """italy -> venice for this owner, not yet synced."""
+    trip = Trip(owner_id=owner.id, name="Italy")
+    db.add(trip)
+    # by id, not trip.destinations, so the session holds no stale collection.
+    db.flush()
+    destination = Destination(
+        trip_id=trip.id,
+        name="Venice",
+        latitude=VENICE_LATITUDE,
+        longitude=VENICE_LONGITUDE,
+        south=VENICE_LATITUDE - VENICE_HALF_SPAN,
+        north=VENICE_LATITUDE + VENICE_HALF_SPAN,
+        west=VENICE_LONGITUDE - VENICE_HALF_SPAN,
+        east=VENICE_LONGITUDE + VENICE_HALF_SPAN,
+    )
+    db.add(destination)
+    db.commit()
     return destination
+
+
+@pytest.fixture
+def owner(db_session: Session) -> Owner:
+    """the guest the test client is logged in as (see `client`)."""
+    return make_owner(db_session, OWNER_TOKEN)
+
+
+@pytest.fixture
+def venice(db_session: Session, owner: Owner) -> Destination:
+    """the test guest's trip: italy -> venice."""
+    return add_venice(db_session, owner)
 
 
 class FakeGeocoder:
@@ -207,6 +250,18 @@ class RecordingSyncRunner:
         self.started.append(destination_id)
 
 
+@pytest.fixture(autouse=True)
+def no_real_sync() -> Generator[None, None, None]:
+    """no request in any test may start a real sync (overpass, the dev db).
+
+    a new guest's demo trip schedules one if its area isn't loaded; tests
+    that want to see what was scheduled use `sync_runner` instead.
+    """
+    app.dependency_overrides[get_sync_runner] = lambda: RecordingSyncRunner()
+    yield
+    app.dependency_overrides.pop(get_sync_runner, None)
+
+
 @pytest.fixture
 def sync_runner() -> Generator[RecordingSyncRunner, None, None]:
     runner = RecordingSyncRunner()
@@ -216,13 +271,24 @@ def sync_runner() -> Generator[RecordingSyncRunner, None, None]:
 
 
 @pytest.fixture
-def client(db_session: Session) -> Generator[TestClient, None, None]:
-    """a TestClient wired to the rolled-back session."""
+def client(
+    db_session: Session,
+    db_connection: Connection,
+    owner: Owner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[TestClient, None, None]:
+    """a TestClient wired to the rolled-back session, as the `owner` guest.
+
+    `client.cookies.clear()` makes it a brand-new visitor.
+    """
 
     def override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
     app.dependency_overrides[get_db] = override_get_db
+    # the startup hook (stuck syncs, guest cleanup) uses the test database too.
+    monkeypatch.setattr(main_module, "SessionLocal", _session_factory(db_connection))
     with TestClient(app) as test_client:
+        test_client.cookies.set(settings.GUEST_COOKIE_NAME, OWNER_TOKEN)
         yield test_client
     app.dependency_overrides.pop(get_db, None)

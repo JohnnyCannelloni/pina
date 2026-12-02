@@ -1,4 +1,5 @@
-"""http endpoints.
+"""http endpoints. everything under a trip or destination is scoped to the
+caller's guest owner (app/guests.py); someone else's ids answer 404.
 
     GET    /api/trips                            trips with their destinations
     GET    /api/geocode?q=                       find a city to add
@@ -26,11 +27,14 @@ from sqlalchemy.orm import Session, selectinload
 from app import ask
 from app.db import get_db
 from app.geocode import GeocodeError, NominatimClient, get_geocoder
+from app.guests import get_current_owner, get_owned_destination, get_owned_trip
 from app.llm import LlmProvider, get_llm
 from app.models import (
     Category,
     Destination,
+    OsmArea,
     OsmPlace,
+    Owner,
     Place,
     SyncState,
     Trip,
@@ -66,21 +70,17 @@ CLUSTER_GRID = 8
 
 
 @router.get("/trips", response_model=list[TripRead])
-def list_trips(db: Session = Depends(get_db)) -> list[Trip]:
-    """every trip, with destinations loaded in one extra query."""
-    stmt = select(Trip).options(selectinload(Trip.destinations)).order_by(Trip.id)
+def list_trips(
+    owner: Owner = Depends(get_current_owner), db: Session = Depends(get_db)
+) -> list[Trip]:
+    """this owner's trips, with destinations loaded in one extra query."""
+    stmt = (
+        select(Trip)
+        .where(Trip.owner_id == owner.id)
+        .options(selectinload(Trip.destinations))
+        .order_by(Trip.id)
+    )
     return list(db.scalars(stmt))
-
-
-def _get_destination_or_404(db: Session, destination_id: int) -> Destination:
-    """the destination, or a 404."""
-    destination = db.get(Destination, destination_id)
-    if destination is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Destination {destination_id} not found",
-        )
-    return destination
 
 
 def _with_details(db: Session, places: list[Place]) -> list[PlaceRead]:
@@ -98,10 +98,11 @@ def _with_details(db: Session, places: list[Place]) -> list[PlaceRead]:
 
 @router.get("/destinations/{destination_id}/places", response_model=list[PlaceRead])
 def list_places(
-    destination_id: int, db: Session = Depends(get_db)
+    destination_id: int,
+    destination: Destination = Depends(get_owned_destination),
+    db: Session = Depends(get_db),
 ) -> list[PlaceRead]:
     """a destination's saved places. both the list and the map read this."""
-    _get_destination_or_404(db, destination_id)
 
     stmt = (
         select(Place)
@@ -120,10 +121,10 @@ def list_places(
 def create_place(
     destination_id: int,
     payload: PlaceCreate,
+    destination: Destination = Depends(get_owned_destination),
     db: Session = Depends(get_db),
 ) -> PlaceRead:
     """save one place. validation happens in PlaceCreate."""
-    destination = _get_destination_or_404(db, destination_id)
 
     # destination_id comes from the url, never the body.
     place = Place(
@@ -167,11 +168,11 @@ def create_place(
 def delete_place(
     destination_id: int,
     place_id: int,
+    destination: Destination = Depends(get_owned_destination),
     db: Session = Depends(get_db),
 ) -> None:
     """remove a saved place. the osm cache is untouched, so it becomes a
     suggestion again."""
-    _get_destination_or_404(db, destination_id)
 
     place = db.get(Place, place_id)
     # don't allow deleting another destination's place through this url.
@@ -213,6 +214,7 @@ def list_nearby(
         # ?categories=restaurant&categories=cafe
         Query(description="Which kinds of place to look for."),
     ] = list(ALL_CATEGORIES),
+    destination: Destination = Depends(get_owned_destination),
     db: Session = Depends(get_db),
 ) -> NearbyResponse:
     """cached osm places in a rectangle. a plain indexed read, no outside calls.
@@ -221,7 +223,6 @@ def list_nearby(
     grid counts (`mode="clusters"`). decided by the real count, not the zoom.
     `coverage` says whether the area has been imported at all.
     """
-    _get_destination_or_404(db, destination_id)
 
     category_values = [str(category) for category in categories]
 
@@ -263,6 +264,7 @@ def list_nearby(
 def ask_pina(
     destination_id: int,
     payload: AskRequest,
+    destination: Destination = Depends(get_owned_destination),
     db: Session = Depends(get_db),
     llm: LlmProvider = Depends(get_llm),
     geocoder: NominatimClient = Depends(get_geocoder),
@@ -276,7 +278,6 @@ def ask_pina(
 
     the interpretation is returned too, so the ui can show what was understood.
     """
-    destination = _get_destination_or_404(db, destination_id)
     destination_box = ask.destination_box(destination)
 
     understood = ask.understand(
@@ -356,20 +357,15 @@ def _clusters_in(
 
 
 def _coverage_for(db: Session, bbox: BoundingBox) -> Coverage:
-    """whether synced destinations cover this viewport.
+    """whether loaded areas (osm_areas) cover this viewport.
 
-    any trip's destinations count, since osm_places is shared. approximate:
-    one synced area containing it all is COVERED, any overlap is PARTIAL, none
-    is MISSING. a view spanning two adjacent areas reports PARTIAL.
+    approximate: one loaded area containing it all is COVERED, any overlap is
+    PARTIAL, none is MISSING. a view spanning two adjacent areas reports
+    PARTIAL.
     """
     areas = list(
         db.execute(
-            select(
-                Destination.south,
-                Destination.west,
-                Destination.north,
-                Destination.east,
-            ).where(Destination.sync_state == SyncState.READY)
+            select(OsmArea.south, OsmArea.west, OsmArea.north, OsmArea.east)
         ).all()
     )
 
@@ -422,6 +418,7 @@ def create_destination(
     trip_id: int,
     payload: DestinationCreate,
     background_tasks: BackgroundTasks,
+    trip: Trip = Depends(get_owned_trip),
     db: Session = Depends(get_db),
     start_sync: Callable[[int], None] = Depends(get_sync_runner),
 ) -> DestinationDetail:
@@ -429,13 +426,6 @@ def create_destination(
 
     returns straight away with sync_state='pending'.
     """
-    trip = db.get(Trip, trip_id)
-    if trip is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Trip {trip_id} not found",
-        )
-
     # shrink an oversized geocoder box, see MAX_DESTINATION_SPAN_DEGREES.
     south, west, north, east = clamp_area(
         payload.latitude,
@@ -482,10 +472,11 @@ def create_destination(
 
 @router.get("/destinations/{destination_id}", response_model=DestinationDetail)
 def get_destination(
-    destination_id: int, db: Session = Depends(get_db)
+    destination_id: int,
+    destination: Destination = Depends(get_owned_destination),
+    db: Session = Depends(get_db),
 ) -> DestinationDetail:
     """a destination with its sync progress. the ui polls this while syncing."""
-    destination = _get_destination_or_404(db, destination_id)
     return _destination_detail(db, destination)
 
 
@@ -493,13 +484,15 @@ def get_destination(
     "/destinations/{destination_id}",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-def delete_destination(destination_id: int, db: Session = Depends(get_db)) -> None:
+def delete_destination(
+    destination_id: int,
+    destination: Destination = Depends(get_owned_destination),
+    db: Session = Depends(get_db),
+) -> None:
     """remove a destination and its saved places.
 
     the cached osm places are kept, since they're shared by every destination.
     """
-    destination = _get_destination_or_404(db, destination_id)
-
     db.delete(destination)
     db.commit()
 
@@ -508,11 +501,11 @@ def delete_destination(destination_id: int, db: Session = Depends(get_db)) -> No
 def resync_destination(
     destination_id: int,
     background_tasks: BackgroundTasks,
+    destination: Destination = Depends(get_owned_destination),
     db: Session = Depends(get_db),
     start_sync: Callable[[int], None] = Depends(get_sync_runner),
 ) -> DestinationDetail:
     """re-run the sync. saved places are untouched."""
-    destination = _get_destination_or_404(db, destination_id)
 
     destination.sync_state = SyncState.PENDING
     destination.sync_error = None
@@ -551,5 +544,6 @@ def _destination_detail(
         sync_state=SyncState(destination.sync_state),
         sync_error=destination.sync_error,
         synced_at=destination.synced_at,
+        suggested_questions=destination.suggested_questions,
         osm_place_count=osm_place_count,
     )

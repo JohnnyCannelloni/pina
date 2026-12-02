@@ -1,17 +1,13 @@
 # Pina
 
 A travel planner for collecting the places you want to go. A trip has
-destinations, and each destination has places (restaurants, cafés and sights)
-that you can mark as must-go and pin on a map.
+destinations, and each destination has places that you can mark as must-go and pin on a map.
 
 Add a city and Pina fills its map with places from OpenStreetMap. Then ask for
-what you want in plain words, like *"italian with outdoor seating near Alfama"*,
-and follow up with *"only vegan ones"* or *"what about Baixa?"*. Locally it
-needs no API keys: Ask Pina runs on Ollama, or on OpenAI with a key.
+what you want in plain words, you can follow-up as well.
+Locally it needs no API keys: Ask Pina runs on Ollama, or on OpenAI with a key.
 
-**Stack:** FastAPI, PostgreSQL, SQLAlchemy, Alembic, React, TypeScript, Vite,
-Leaflet, OpenStreetMap (Nominatim and the Overpass API), and Ollama or OpenAI
-for Ask Pina.
+**Technological Stack:** FastAPI, PostgreSQL, SQLAlchemy, Alembic, React,TypeScript, Vite, Leaflet, OpenStreetMap, and Ollama or OpenAI fot the LLM integration.
 
 ## Features
 
@@ -19,13 +15,14 @@ for Ask Pina.
   restaurants, cafés and sights load in the background.
 - **A live map.** Places load as you pan. Zoomed out, they're grouped into
   numbered bubbles. Filter by category, and save a place in two taps.
-- **Ask Pina.** A chat that turns your request into a search. Results are always
-  real places from the map data; the model never makes places up.
+- **Ask Pina.** A chat that turns your request into a search. Results are always real places from the map data.
 - **Place details.** Cuisine, opening hours, website, phone and features like
   outdoor seating or vegan options, wherever OpenStreetMap has them.
 - **Photos.** Every place links to its Google Maps page for photos and reviews.
 - **Your list.** Saved places with must-go flags, in a list or on the map.
   Places and destinations can be deleted.
+- **No signup.** Each browser is a guest with its own trips, starting from a
+  demo trip to Lisbon.
 
 ## Getting started
 
@@ -49,7 +46,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 alembic upgrade head
-python -m app.seed        # creates the trip (italy, with venice as a first destination)
+python -m app.seed --cities Lisbon   # loads lisbon's places for the demo trip
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -91,6 +88,27 @@ npm run dev
 Open <http://localhost:5173>. Vite forwards `/api` to the backend, so both need
 to be running.
 
+## Guests
+
+There's no signup. A browser's first request creates a guest owner, gives it a
+copy of the demo trip ([backend/app/demo_trip.json](backend/app/demo_trip.json))
+and sets an httpOnly cookie holding a random token. The database stores only
+the token's SHA-256.
+
+- **Privacy between guests.** Every endpoint under a trip or destination checks
+  that it belongs to the caller. Someone else's ids answer 404, the same as ids
+  that don't exist.
+- **The demo trip.** Its saved places are listed by OpenStreetMap id, and their
+  names and pins are read from the place cache when the copy is made. If the
+  demo city's places are already loaded, the copy is ready at once.
+- **Cleanup.** Guests unseen for `GUEST_INACTIVE_DAYS` (14) are deleted with all
+  their trips, at startup and with `python -m app.guests cleanup`.
+- **Cookies over https.** Set `COOKIE_SECURE=true` in production.
+- **Trips from before guests** belong to a "local" owner that's never cleaned
+  up. To see them in your browser, open the app once, then run
+  `python -m app.guests claim-local`. It moves them to the most recently seen
+  guest, which is you.
+
 ## Map data
 
 When you add a destination, Pina sends one query to the
@@ -100,8 +118,8 @@ Postgres. That includes places mapped as building outlines, such as many
 museums. A city usually loads in 10 to 60 seconds, and the map works from the
 cache after that.
 
-- **Shared cache.** Places are shared by every destination. If another
-  destination has already loaded an area, adding a city inside it is instant
+- **Shared cache.** Places are shared by every destination and guest. Each
+  loaded box is recorded in `osm_areas`, so adding a city inside one is instant
   and sends no query.
 - **Size limit.** One query covers at most 0.6° per side (about 67 km north to
   south). Larger geocoder areas are trimmed around the city centre when you add
@@ -112,9 +130,10 @@ cache after that.
 - **Another instance.** The public instance at overpass-api.de asks for fair
   use. To use a different one, set `OVERPASS_URL` in `backend/.env`.
 
-You can also sync from the command line:
+You can also load places from the command line:
 
 ```bash
+python -m app.seed --cities Lisbon Rome        # load cities ahead of time; skips loaded ones
 python -m app.fill_places --list               # destinations and place counts
 python -m app.fill_places --destination 2      # sync one destination
 python -m app.fill_places --all                # sync every destination
@@ -190,6 +209,9 @@ backend/
     overpass.py    the overpass query, parsing and the place cache upsert
     sync.py        background syncing per destination
     geocode.py     nominatim lookups
+    guests.py      guest cookies, ownership checks, demo trip, cleanup
+    seed.py        load cities' places ahead of time
+    demo_trip.json the trip every new guest starts with
   alembic/         migrations
   tests/
 frontend/
@@ -203,5 +225,5 @@ frontend/
 
 - Review summaries from the web, through a self-hosted SearXNG
 - Editing a saved place, or moving its pin
-- Accounts and sharing
+- Accounts (guests only for now) and sharing
 - Itineraries

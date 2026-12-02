@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import update
 
+from app import guests
 from app.db import SessionLocal
 from app.models import Destination, SyncState
 from app.routes import router
@@ -17,7 +18,8 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
-    """on startup, reset destinations left in `syncing` by a previous run.
+    """on startup, reset destinations left in `syncing` by a previous run,
+    and delete idle guests.
 
     nothing can be syncing before the app has started, so those rows are
     leftovers from a crash or reload. moving them back to `pending` makes them
@@ -39,12 +41,19 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
             "reset %s destination(s) left mid-sync by a previous run", recovered
         )
 
+    # guests idle for GUEST_INACTIVE_DAYS go, with their trips. also available
+    # as `python -m app.guests cleanup` for a scheduler.
+    with SessionLocal() as db:
+        removed = guests.cleanup(db)
+    if removed:
+        logger.info("deleted %s idle guest(s)", removed)
+
     yield
 
 
 app = FastAPI(
     title="Pina",
-    description="A single-user travel planner.",
+    description="A travel planner. Each browser is a guest with its own trips.",
     version="0.1.0",
     lifespan=lifespan,
 )

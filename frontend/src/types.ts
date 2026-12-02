@@ -152,6 +152,8 @@ export interface Destination {
   sync_state: SyncState;
   sync_error: string | null;
   synced_at: string | null;
+  /** example questions for ask pina; the demo trip has some. */
+  suggested_questions: string[];
 }
 
 /** destination plus cache status, polled while places load. */

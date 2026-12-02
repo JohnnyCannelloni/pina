@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
-from app.models import Destination, OsmPlace, SyncState
+from app.models import Destination, OsmArea, OsmPlace, SyncState
 from app.routes import CLUSTER_THRESHOLD
 
 # a box around central venice.
@@ -57,6 +57,14 @@ def cache_many(
             }
         )
     db.execute(OsmPlace.__table__.insert(), rows)
+    db.commit()
+
+
+def loaded_area(
+    db: Session, south: float, west: float, north: float, east: float
+) -> None:
+    """a box whose places have been loaded (an osm_areas row)."""
+    db.add(OsmArea(label="test", south=south, west=west, north=north, east=east))
     db.commit()
 
 
@@ -259,10 +267,10 @@ def test_coverage_missing_when_nothing_is_synced(
     assert body["total"] == 0
 
 
-def test_coverage_covered_when_a_synced_destination_contains_the_viewport(
+def test_coverage_covered_when_a_loaded_area_contains_the_viewport(
     client: TestClient, venice: Destination, db_session: Session
 ) -> None:
-    synced_destination(db_session, venice.trip_id, 45.38, 12.25, 45.50, 12.40)
+    loaded_area(db_session, 45.38, 12.25, 45.50, 12.40)
 
     body = client.get(f"/api/destinations/{venice.id}/nearby", params=BBOX).json()
     assert body["coverage"] == "covered"
@@ -271,20 +279,20 @@ def test_coverage_covered_when_a_synced_destination_contains_the_viewport(
 def test_coverage_partial_when_the_viewport_overhangs(
     client: TestClient, venice: Destination, db_session: Session
 ) -> None:
-    """a viewport half inside a synced area is partial."""
+    """a viewport half inside a loaded area is partial."""
     # covers only the southern half of the box.
-    synced_destination(db_session, venice.trip_id, 45.300, 12.000, 45.4375, 13.000)
+    loaded_area(db_session, 45.300, 12.000, 45.4375, 13.000)
 
     body = client.get(f"/api/destinations/{venice.id}/nearby", params=BBOX).json()
     assert body["coverage"] == "partial"
 
 
-def test_coverage_ignores_destinations_that_have_not_synced(
+def test_coverage_comes_from_loaded_areas_not_destinations(
     client: TestClient, venice: Destination, db_session: Session
 ) -> None:
-    synced_destination(
-        db_session, venice.trip_id, 45.38, 12.25, 45.50, 12.40, state=SyncState.FAILED
-    )
+    """a ready destination says nothing by itself: guests' demo trips copy
+    their state. only osm_areas records what was actually loaded."""
+    synced_destination(db_session, venice.trip_id, 45.38, 12.25, 45.50, 12.40)
 
     body = client.get(f"/api/destinations/{venice.id}/nearby", params=BBOX).json()
     assert body["coverage"] == "missing"

@@ -1,8 +1,11 @@
 """sqlalchemy models. the migrations in alembic/versions create the tables.
 
-    Trip (italy)
-      └── Destination (venice)            lat/lng = map centre
-            └── Place (trattoria rosa)    optional lat/lng = the pin
+    Owner (a guest browser)
+      └── Trip (italy)
+            └── Destination (venice)            lat/lng = map centre
+                  └── Place (trattoria rosa)    optional lat/lng = the pin
+
+osm_places and osm_areas are shared by everyone and owned by no one.
 """
 
 from __future__ import annotations
@@ -58,10 +61,46 @@ class SyncState(StrEnum):
     FAILED = "failed"
 
 
+class Owner(Base):
+    """whoever owns trips: a guest browser, identified by a cookie.
+
+    the cookie holds a random token; only its sha-256 is stored, so a leaked
+    database can't be used to impersonate anyone. the one owner without a
+    token is "local": trips that existed before guests, never cleaned up.
+    """
+
+    __tablename__ = "owners"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: hex sha-256 of the cookie token. null only for the local owner.
+    token_hash: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    #: refreshed at most hourly; guests idle too long are deleted.
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    trips: Mapped[list[Trip]] = relationship(
+        back_populates="owner", cascade="all, delete-orphan"
+    )
+
+    __table_args__ = (
+        Index("ix_owners_token_hash", "token_hash", unique=True),
+        Index("ix_owners_last_seen_at", "last_seen_at"),
+    )
+
+
 class Trip(Base):
     __tablename__ = "trips"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("owners.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
     name: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -69,6 +108,7 @@ class Trip(Base):
 
     # server_default so rows inserted outside the orm get a timestamp too.
 
+    owner: Mapped[Owner] = relationship(back_populates="trips")
     destinations: Mapped[list[Destination]] = relationship(
         back_populates="trip",
         cascade="all, delete-orphan",
@@ -110,6 +150,11 @@ class Destination(Base):
 
     # osm id of the city, e.g. "relation/44915". unique per trip. null for the seed.
     osm_ref: Mapped[str | None] = mapped_column(String, nullable=True)
+
+    #: example questions shown as chips in ask pina. set by the demo trip.
+    suggested_questions: Mapped[list[str] | None] = mapped_column(
+        JSONB(none_as_null=True), nullable=True
+    )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -257,6 +302,35 @@ class OsmPlace(Base):
             "tags",
             postgresql_using="gin",
             postgresql_ops={"tags": "jsonb_path_ops"},
+        ),
+    )
+
+
+class OsmArea(Base):
+    """a box whose places have been loaded into osm_places.
+
+    written after each successful overpass query (and by the seed). a new
+    destination inside a loaded box skips overpass, and /nearby reads these
+    for its coverage. a handful of rows, unlike destinations, which every
+    guest's demo trip adds to.
+    """
+
+    __tablename__ = "osm_areas"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: what was loaded, for people reading the table, e.g. "Lisboa".
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    south: Mapped[float] = mapped_column(Float, nullable=False)
+    west: Mapped[float] = mapped_column(Float, nullable=False)
+    north: Mapped[float] = mapped_column(Float, nullable=False)
+    east: Mapped[float] = mapped_column(Float, nullable=False)
+    fetched_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "north > south AND east > west", name="ck_osm_areas_bbox_ordered"
         ),
     )
 
