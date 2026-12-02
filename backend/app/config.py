@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     # --- geocoding ---
     NOMINATIM_URL: str = "https://nominatim.openstreetmap.org/search"
     NOMINATIM_TIMEOUT_SECONDS: float = 15.0
+    #: the public server allows one request a second; calls queue for their turn.
+    NOMINATIM_MIN_INTERVAL_SECONDS: float = 1.0
 
     # --- ask pina (see app/llm.py) ---
 
@@ -62,6 +64,30 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: float = 15.0
     #: openai reasoning effort: "none", "low", "medium", "high", ...
     LLM_REASONING_EFFORT: str = "low"
+
+    # --- cost: the daily model budget and the answer cache ---
+
+    #: the model's price in usd per million tokens (gpt-6-luna's by default).
+    LLM_INPUT_USD_PER_MTOK: float = 0.10
+    LLM_OUTPUT_USD_PER_MTOK: float = 0.50
+    #: estimated spend per utc day, from llm_calls. above it, ask pina answers
+    #: in simple search mode until midnight utc.
+    LLM_DAILY_BUDGET_USD: float = 1.0
+    #: how long a first question's understanding is reused.
+    ANSWER_CACHE_TTL_HOURS: int = 24
+
+    # --- rate limits (see app/limits.py) ---
+
+    #: /ask, per guest and per ip.
+    ASK_PER_MINUTE: int = 10
+    ASK_PER_DAY: int = 100
+    #: adding a destination (each can mean an overpass query).
+    DESTINATIONS_PER_OWNER_PER_DAY: int = 3
+    DESTINATIONS_PER_DAY: int = 20
+    #: new guests (each gets a demo trip) per ip.
+    NEW_GUESTS_PER_IP_PER_DAY: int = 50
+    #: /geocode calls the public nominatim server.
+    GEOCODE_PER_IP_PER_HOUR: int = 30
 
     OLLAMA_URL: str = "http://localhost:11434"
     #: how long ollama keeps the model in memory between questions.

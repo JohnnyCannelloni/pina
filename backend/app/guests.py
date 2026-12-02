@@ -9,7 +9,7 @@ every endpoint that reads or changes trips, destinations or saved places goes
 through get_owned_trip / get_owned_destination, which answer 404 (not 403)
 for someone else's ids, so ids don't reveal what exists.
 
-    python -m app.guests cleanup        delete guests idle for GUEST_INACTIVE_DAYS
+    python -m app.guests cleanup        delete idle guests, old rate events and cache
     python -m app.guests claim-local    move the pre-guest trips to your browser
 """
 
@@ -97,6 +97,14 @@ def get_current_owner(
                 db.commit()
                 _set_cookie(response, token)
             return owner
+
+    # each new guest is a demo trip; cap them per network. (imported here:
+    # app.limits needs get_current_owner from this module.)
+    from app import limits
+
+    ip = limits.ip_subject(request)
+    limits.check(db, ip, limits.new_guest_limit(), now=now)
+    limits.record(db, "guest", ip, now=now)
 
     token = secrets.token_urlsafe(32)
     owner = Owner(token_hash=hash_token(token), created_at=now, last_seen_at=now)
@@ -260,6 +268,19 @@ def cleanup(db: Session, now: datetime | None = None) -> int:
     return deleted
 
 
+def cleanup_all(db: Session, now: datetime | None = None) -> dict[str, int]:
+    """everything that expires: idle guests, old rate events, stale cache
+    entries. returns how many of each went, leaving out zeros."""
+    from app import intent_cache, limits
+
+    counts = {
+        "idle guests": cleanup(db, now),
+        "rate events": limits.cleanup(db, now),
+        "cache entries": intent_cache.cleanup(db, now),
+    }
+    return {name: count for name, count in counts.items() if count}
+
+
 def claim_local(db: Session) -> tuple[int, int] | None:
     """move the local owner's trips to the most recently seen guest.
 
@@ -291,8 +312,8 @@ def main() -> None:
 
     with SessionLocal() as db:
         if args.command == "cleanup":
-            count = cleanup(db)
-            print(f"Deleted {count} guest(s) idle for {settings.GUEST_INACTIVE_DAYS}+ days.")
+            counts = cleanup_all(db)
+            print("Deleted " + (", ".join(f"{n} {what}" for what, n in counts.items()) or "nothing") + ".")
         else:
             result = claim_local(db)
             if result is None:

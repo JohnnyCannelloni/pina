@@ -461,7 +461,8 @@ def test_each_question_logs_one_model_call(
 
     ask(client, venice, question="coffee")
     fake_llm.error = LlmTimeout("too slow")
-    ask(client, venice, question="coffee")
+    # a different question: the same one again would come from the cache.
+    ask(client, venice, question="tea")
 
     rows = db_session.query(LlmCall).order_by(LlmCall.id).all()
     assert [(r.provider, r.outcome) for r in rows] == [
