@@ -212,6 +212,13 @@ body {
   min-width: 0;
 }
 
+/* buttons are full width on phones, which here would squeeze the input to
+   nothing. send stays its natural size and the input takes the rest. */
+.ask__form .button {
+  width: auto;
+  flex: none;
+}
+
 .ask__examples {
   display: flex;
   flex-wrap: wrap;
