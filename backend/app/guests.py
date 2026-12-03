@@ -271,12 +271,13 @@ def cleanup(db: Session, now: datetime | None = None) -> int:
 def cleanup_all(db: Session, now: datetime | None = None) -> dict[str, int]:
     """everything that expires: idle guests, old rate events, stale cache
     entries. returns how many of each went, leaving out zeros."""
-    from app import intent_cache, limits
+    from app import intent_cache, limits, rank_cache
 
     counts = {
         "idle guests": cleanup(db, now),
         "rate events": limits.cleanup(db, now),
         "cache entries": intent_cache.cleanup(db, now),
+        "cached rankings": rank_cache.cleanup(db, now),
     }
     return {name: count for name, count in counts.items() if count}
 

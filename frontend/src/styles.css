@@ -333,6 +333,37 @@ body {
   align-self: flex-start;
 }
 
+.ask__heading {
+  margin: 0.25rem 0 0.4rem;
+  font-size: 0.8125rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-muted);
+}
+
+/* why pina picked it: wraps, unlike the one-line name and meta above it. */
+.ask__reason {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--ink);
+}
+
+.ask__disclaimer {
+  margin: 0.4rem 0 0.75rem;
+  font-size: 0.75rem;
+  color: var(--ink-muted);
+}
+
+.chat__note {
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+  font-style: italic;
+  color: var(--ink-muted);
+}
+
 .ask__saved {
   font-size: 0.875rem;
   color: var(--accent);

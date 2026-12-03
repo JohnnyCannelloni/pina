@@ -409,6 +409,8 @@ def ask_pina(
        keywords do if the model fails (app/fallback.py).
     2. a named area is geocoded inside the destination.
     3. sql finds matching places, closest first (app/ask.py).
+    4. the model picks the best few of those, with a reason each. if it
+       can't, the plain search results are shown.
 
     the interpretation is returned too, so the ui can show what was understood.
     """
@@ -431,16 +433,33 @@ def ask_pina(
     if area.area_ignored:
         # not a real place name, so don't show it as understood.
         intent = intent.model_copy(update={"area": None})
-    total, results = ask.search(db, destination.id, intent, area.box)
+    # a bigger pool than we show, so pre-ranking has something to choose from.
+    total, places = ask.search_places(db, intent, area.box, limit=settings.RANK_POOL)
 
     # nothing has every feature? try once without them, and say which were
     # dropped. feature tags are sparse, so "not recorded" is the likely reason.
     dropped: list[Feature] = []
     if total == 0 and intent.features:
         relaxed = intent.model_copy(update={"features": []})
-        total, results = ask.search(db, destination.id, relaxed, area.box)
+        total, places = ask.search_places(
+            db, relaxed, area.box, limit=settings.RANK_POOL
+        )
         if total:
             dropped = list(intent.features)
+
+    # 4. the model picks the best of the real candidates, with a reason each.
+    # not in simple search mode: if the model just failed, it likely would again.
+    ranking = None
+    if understood.mode == "llm":
+        ranking = ask.rank(
+            db,
+            llm,
+            payload.question,
+            destination,
+            ask.prerank(places, settings.RANK_CANDIDATES, intent.name_words),
+            area.box,
+            previous=payload.previous,
+        )
 
     return AskResponse(
         mode=understood.mode,
@@ -449,8 +468,10 @@ def ask_pina(
         area_label=area.label,
         area_found=area.found,
         total=total,
-        results=results,
+        results=ask.assemble(db, destination.id, places, ranking),
         dropped_features=dropped,
+        ranked=ranking is not None and bool(ranking.picks),
+        note=ranking.note if ranking is not None else None,
     )
 
 

@@ -436,3 +436,25 @@ class IntentCacheEntry(Base):
     __table_args__ = (
         UniqueConstraint("key", name="uq_intent_cache_key"),
     )
+
+
+class RankCacheEntry(Base):
+    """a model's ranking of a set of candidates, reused for 24 hours.
+
+    keyed by the question, the search it refines (if any), the model, and the
+    candidates in order (app/rank_cache.py): the same question about the same
+    places is answered once.
+    """
+
+    __tablename__ = "rank_cache"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    #: hex sha-256 of the key parts.
+    key: Mapped[str] = mapped_column(String, nullable=False)
+    #: {"picks": [{"source_ref", "reason"}], "note"}.
+    ranking: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (UniqueConstraint("key", name="uq_rank_cache_key"),)

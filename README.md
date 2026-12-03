@@ -151,8 +151,18 @@ python -m app.fill_places --all                # sync every destination
    destination.
 2. A named area like "Alfama" is looked up inside the destination.
 3. The search runs against the cached places in Postgres, closest first.
-4. Pina's reply is written from the results, so it only says what the data
-   shows. Follow-up messages send the previous search along to be refined.
+4. The model ranks what was found. It sees up to 20 of the real places (the
+   search order, with a small boost for places that have a website, opening
+   hours or a cuisine) as compact rows, and picks the 5 to 8 that fit best,
+   each with a one-line reason. It can only pick ids it was shown, may only
+   use the data it was given (no ratings or prices), and says so in a note
+   when nothing fits well. Reasons come in the language of the question.
+5. The answer shows Pina's picks first, then the rest of the matches. Every
+   place is a row from the database; the model only adds the reasons.
+   Follow-up messages send the previous search along to be refined.
+
+If the ranking call fails, or returns no valid pick, the plain search results
+are shown instead. Simple search mode skips ranking.
 
 Only [backend/app/llm.py](backend/app/llm.py) talks to a model. Each provider
 (Ollama, OpenAI) is one class with the same methods, and `LLM_PROVIDER` and
@@ -181,6 +191,9 @@ rules. All the numbers below are settings in
   shares it, so a popular question costs one model call a day. The search
   itself still runs on every request, so results are always fresh. Follow-ups
   aren't cached. A hit is logged in `llm_calls` as `cache_hit`.
+- **Ranking cache.** A ranking is kept for 24 hours (`rank_cache`), keyed by
+  the question, the search it refines, the model and the exact candidates, so
+  the demo's suggested questions are ranked once a day.
 - **Daily budget.** Today's spend is estimated from `llm_calls` tokens and the
   model's price (`LLM_INPUT_USD_PER_MTOK`, `LLM_OUTPUT_USD_PER_MTOK`). Above
   `LLM_DAILY_BUDGET_USD` ($1), Ask Pina answers in simple search mode until
@@ -305,6 +318,7 @@ backend/
     guests.py      guest cookies, ownership checks, demo trip, cleanup
     limits.py      rate limits
     intent_cache.py  reusing the model's understanding of a question
+    rank_cache.py  reusing the model's ranking of a set of places
     seed.py        load cities' places ahead of time
     demo_trip.json the trip every new guest starts with
   alembic/         migrations

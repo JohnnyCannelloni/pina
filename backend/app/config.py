@@ -95,8 +95,19 @@ class Settings(BaseSettings):
     #: estimated spend per utc day, from llm_calls. above it, ask pina answers
     #: in simple search mode until midnight utc.
     LLM_DAILY_BUDGET_USD: float = 1.0
-    #: how long a first question's understanding is reused.
+    #: how long a first question's understanding, and a ranking, are reused.
     ANSWER_CACHE_TTL_HOURS: int = 24
+
+    # --- ranking (see app/ask.py and app/llm.py) ---
+
+    #: places fetched before pre-ranking, and how many of them the model sees.
+    RANK_POOL: int = 40
+    RANK_CANDIDATES: int = 20
+    #: picks the model is asked for, and the most the server keeps.
+    RANK_MIN_PICKS: int = 5
+    RANK_MAX_PICKS: int = 8
+    #: longer reasons are cut, with an ellipsis.
+    RANK_MAX_REASON_CHARS: int = 220
 
     # --- rate limits (see app/limits.py) ---
 

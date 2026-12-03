@@ -291,6 +291,7 @@ function PinaMessage({
   return (
     <div className="chat__bubble chat__bubble--pina">
       <p className="chat__reply">{answer.reply}</p>
+      {answer.note && <p className="chat__note">{answer.note}</p>}
       {answer.mode === "fallback" && (
         <p className="chat__mode" title="The model didn't answer, so Pina matched keywords instead.">
           Simple search mode
@@ -368,35 +369,51 @@ function ResultList({
   const [expandedRef, setExpandedRef] = useState<string | null>(null);
   useEffect(() => setExpandedRef(null), [answer]);
 
-  const visible = answer.results.slice(0, shown);
+  // all of pina's picks show at once; "show more" pages through the rest.
+  const pickCount = answer.results.filter((r) => r.reason !== null).length;
+  const visible = answer.results.slice(0, Math.max(shown, pickCount));
   const more = Math.min(ASK_PAGE_SIZE, answer.results.length - visible.length);
+  const picks = visible.filter((r) => r.reason !== null);
+  const rest = visible.filter((r) => r.reason === null);
+
+  const renderRow = (result: Suggestion) => (
+    <AskResult
+      key={result.source_ref}
+      result={result}
+      destinationId={destinationId}
+      destinationName={destinationName}
+      saved={savedRefs.has(result.source_ref)}
+      expanded={expandedRef === result.source_ref}
+      onToggle={() =>
+        setExpandedRef((current) =>
+          current === result.source_ref ? null : result.source_ref,
+        )
+      }
+      onSaved={onSaved}
+      onShowOnMap={onShowOnMap}
+    />
+  );
 
   return (
     <div className="ask__answer">
-      <p className="muted">
-        {visible.length < answer.total
-          ? `Showing the ${visible.length} closest of ${answer.total.toLocaleString()}.`
-          : "Closest first."}
-      </p>
-      <ul className="places">
-        {visible.map((result) => (
-          <AskResult
-            key={result.source_ref}
-            result={result}
-            destinationId={destinationId}
-            destinationName={destinationName}
-            saved={savedRefs.has(result.source_ref)}
-            expanded={expandedRef === result.source_ref}
-            onToggle={() =>
-              setExpandedRef((current) =>
-                current === result.source_ref ? null : result.source_ref,
-              )
-            }
-            onSaved={onSaved}
-            onShowOnMap={onShowOnMap}
-          />
-        ))}
-      </ul>
+      {picks.length > 0 ? (
+        <>
+          <h3 className="ask__heading">Pina's picks</h3>
+          <ul className="places">{picks.map(renderRow)}</ul>
+          <p className="ask__disclaimer">
+            Ranked by how well they match and how close they are. Check reviews
+            on Google Maps.
+          </p>
+          {rest.length > 0 && <h3 className="ask__heading">More matches</h3>}
+        </>
+      ) : (
+        <p className="muted">
+          {visible.length < answer.total
+            ? `Showing the ${visible.length} closest of ${answer.total.toLocaleString()}.`
+            : "Closest first."}
+        </p>
+      )}
+      {rest.length > 0 && <ul className="places">{rest.map(renderRow)}</ul>}
       {/* only up to the 25 already fetched; past that, narrow the search. */}
       {more > 0 && (
         <button
@@ -489,6 +506,9 @@ function AskResult({
           <span className="place__body">
             <span className="place__name">{result.name}</span>
             <span className="place__meta">{summary(result)}</span>
+            {result.reason && (
+              <span className="ask__reason">{result.reason}</span>
+            )}
           </span>
           <span className="ask__chevron" aria-hidden="true">
             {expanded ? "▴" : "▾"}
