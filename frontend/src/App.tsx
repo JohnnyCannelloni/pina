@@ -9,7 +9,6 @@
  * so a reload or a shared link works.
  */
 
-import { useEffect, useState } from "react";
 import {
   BrowserRouter,
   Link,
@@ -23,6 +22,7 @@ import { ApiError, getTrip } from "./api";
 import { TripPage } from "./TripPage";
 import { TripsPage } from "./TripsPage";
 import type { Trip } from "./types";
+import { useLoad } from "./useLoad";
 
 export function App() {
   return (
@@ -49,42 +49,21 @@ function TripRoute() {
     ? Number(params.destinationId)
     : null;
 
-  const [trip, setTrip] = useState<Trip | null>(null);
-  const [error, setError] = useState<{ message: string; missing: boolean } | null>(
-    null,
+  const {
+    data: trip,
+    error,
+    setData: setTrip,
+  } = useLoad<Trip>(
+    () =>
+      Number.isInteger(tripId)
+        ? getTrip(tripId)
+        : Promise.reject(new ApiError("Not found", 404)),
+    [tripId],
   );
 
-  useEffect(() => {
-    let active = true;
-    setTrip(null);
-    setError(null);
-    if (!Number.isInteger(tripId)) {
-      setError({ message: "", missing: true });
-      return;
-    }
-    getTrip(tripId)
-      .then((loaded) => {
-        if (active) {
-          setTrip(loaded);
-        }
-      })
-      .catch((caught: unknown) => {
-        if (active) {
-          setError({
-            message:
-              caught instanceof Error ? caught.message : "Could not load the trip.",
-            // 404 also covers another guest's trip, by design.
-            missing: caught instanceof ApiError && caught.status === 404,
-          });
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [tripId]);
-
   if (error !== null) {
-    return error.missing ? (
+    // 404 also covers another guest's trip, by design.
+    return error instanceof ApiError && error.status === 404 ? (
       <NotFound what="trip" />
     ) : (
       <main className="page">

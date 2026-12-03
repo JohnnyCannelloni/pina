@@ -11,7 +11,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { askPina, createPlace } from "./api";
+import { askPina, saveSuggestion } from "./api";
 import { PlaceInfo } from "./PlaceInfo";
 import {
   CATEGORY_ICONS,
@@ -469,17 +469,7 @@ function AskResult({
     setError(null);
     try {
       // the same save as a map popup's.
-      onSaved(
-        await createPlace(destinationId, {
-          name: result.name,
-          category: result.category,
-          must_go: false,
-          latitude: result.latitude,
-          longitude: result.longitude,
-          source: "osm",
-          source_ref: result.source_ref,
-        }),
-      );
+      onSaved(await saveSuggestion(destinationId, result));
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Could not save.");
     } finally {

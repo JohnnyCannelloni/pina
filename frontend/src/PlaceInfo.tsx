@@ -60,7 +60,7 @@ export function PlaceInfo({
           longitude={longitude}
         />
         {details?.website && (
-          // the backend only stores http(s) links (extract.py _clean_website).
+          // the backend only stores http(s) links (overpass.py _clean_website).
           <a
             href={details.website}
             target="_blank"

@@ -1,7 +1,7 @@
 /**
  * the osm suggestion markers and the popup you save from.
  *
- * saving uses the same createPlace as the form, plus source and source_ref.
+ * saving uses saveSuggestion, the same save as an ask pina result's.
  * one component per marker, so each popup keeps its own saving/error state.
  */
 
@@ -9,7 +9,7 @@ import { useState } from "react";
 import type L from "leaflet";
 import { Marker, Popup, Tooltip } from "react-leaflet";
 
-import { createPlace } from "./api";
+import { saveSuggestion } from "./api";
 import { suggestionIcon } from "./leafletIcons";
 import { PlaceInfo } from "./PlaceInfo";
 import { CATEGORY_LABELS, type Place, type Suggestion } from "./types";
@@ -53,17 +53,7 @@ function SuggestionMarker({
     setError(null);
     setSaving(true);
     try {
-      const saved = await createPlace(destinationId, {
-        name: suggestion.name,
-        category: suggestion.category,
-        must_go: mustGo,
-        // coordinates come from osm.
-        latitude: suggestion.latitude,
-        longitude: suggestion.longitude,
-        // marks it as an osm place, so the map knows it's saved next time.
-        source: "osm",
-        source_ref: suggestion.source_ref,
-      });
+      const saved = await saveSuggestion(destinationId, suggestion, mustGo);
 
       // DestinationPage prepends it; MapView then drops this suggestion.
       onSaved(saved);

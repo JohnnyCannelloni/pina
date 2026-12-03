@@ -14,6 +14,7 @@ import type {
   NewPlace,
   Place,
   SearchIntent,
+  Suggestion,
   Trip,
   TripInput,
   TripSummary,
@@ -99,6 +100,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+/** a request with a json body. */
+function sendJson<T>(path: string, method: string, body: unknown): Promise<T> {
+  return request<T>(path, {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+}
+
 /** GET /api/trips */
 export function fetchTrips(): Promise<TripSummary[]> {
   return request<TripSummary[]>("/trips");
@@ -111,11 +121,7 @@ export function getTrip(tripId: number): Promise<Trip> {
 
 /** POST /api/trips */
 export function createTrip(trip: TripInput): Promise<Trip> {
-  return request<Trip>("/trips", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(trip),
-  });
+  return sendJson<Trip>("/trips", "POST", trip);
 }
 
 /** PATCH /api/trips/{id}. fields left out stay as they are. */
@@ -123,11 +129,7 @@ export function updateTrip(
   tripId: number,
   changes: Partial<TripInput>,
 ): Promise<Trip> {
-  return request<Trip>(`/trips/${tripId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(changes),
-  });
+  return sendJson<Trip>(`/trips/${tripId}`, "PATCH", changes);
 }
 
 /** DELETE /api/trips/{id}: the trip, its destinations and saved places. */
@@ -145,10 +147,29 @@ export function createPlace(
   destinationId: number,
   place: NewPlace,
 ): Promise<Place> {
-  return request<Place>(`/destinations/${destinationId}/places`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(place),
+  return sendJson<Place>(
+    `/destinations/${destinationId}/places`,
+    "POST",
+    place,
+  );
+}
+
+/** save an osm suggestion (a map marker or an ask pina result) as a place. */
+export function saveSuggestion(
+  destinationId: number,
+  suggestion: Suggestion,
+  mustGo = false,
+): Promise<Place> {
+  return createPlace(destinationId, {
+    name: suggestion.name,
+    category: suggestion.category,
+    must_go: mustGo,
+    // coordinates come from osm.
+    latitude: suggestion.latitude,
+    longitude: suggestion.longitude,
+    // marks it as an osm place, so it shows as saved everywhere.
+    source: "osm",
+    source_ref: suggestion.source_ref,
   });
 }
 
@@ -185,7 +206,7 @@ export function fetchNearby(
 }
 
 /**
- * POST /api/destinations/{id}/ask. takes a few seconds with a local model.
+ * POST /api/destinations/{id}/ask. takes a few seconds: up to two model calls.
  * `viewport` is sent only while the map is open.
  */
 export function askPina(
@@ -195,10 +216,10 @@ export function askPina(
   /** the previous search, so a follow-up refines it. */
   previous: SearchIntent | null = null,
 ): Promise<AskResponse> {
-  return request<AskResponse>(`/destinations/${destinationId}/ask`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ question, viewport, previous }),
+  return sendJson<AskResponse>(`/destinations/${destinationId}/ask`, "POST", {
+    question,
+    viewport,
+    previous,
   });
 }
 
@@ -216,11 +237,11 @@ export function createDestination(
   tripId: number,
   destination: NewDestination,
 ): Promise<DestinationDetail> {
-  return request<DestinationDetail>(`/trips/${tripId}/destinations`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(destination),
-  });
+  return sendJson<DestinationDetail>(
+    `/trips/${tripId}/destinations`,
+    "POST",
+    destination,
+  );
 }
 
 /** GET /api/destinations/{id}: destination plus sync progress. */
@@ -230,7 +251,7 @@ export function getDestination(
   return request<DestinationDetail>(`/destinations/${destinationId}`);
 }
 
-/** DELETE /api/destinations/{id}. downloaded map data is kept. */
+/** DELETE /api/destinations/{id}. the shared place data is kept. */
 export function deleteDestination(destinationId: number): Promise<void> {
   return request<void>(`/destinations/${destinationId}`, { method: "DELETE" });
 }
