@@ -6,7 +6,8 @@ for a bucket and subject inside a time window; at the limit, the request gets
 a 429 with a readable message and a Retry-After header.
 
 postgres rather than memory, so limits survive restarts and deploys. the
-numbers live in settings.
+numbers live in settings. the fastapi dependencies that apply these limits
+to requests are in app/routes.py.
 """
 
 from __future__ import annotations
@@ -16,14 +17,12 @@ import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import HTTPException, Request, status
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import get_db
-from app.guests import get_current_owner
-from app.models import Owner, RateEvent
+from app.models import RateEvent
 
 #: rows older than the longest window are useless.
 LONGEST_WINDOW = timedelta(days=1)
@@ -158,26 +157,7 @@ def geocode_limit() -> Limit:
     )
 
 
-# --- fastapi dependencies ----------------------------------------------------
-
-
-def limit_ask(
-    request: Request,
-    owner: Owner = Depends(get_current_owner),
-    db: Session = Depends(get_db),
-) -> None:
-    """/ask: per minute and per day, for the guest and for the ip."""
-    subjects = (owner_subject(owner.id), ip_subject(request))
-    for subject in subjects:
-        check(db, subject, *ask_limits())
-    record(db, "ask", *subjects)
-
-
-def limit_geocode(request: Request, db: Session = Depends(get_db)) -> None:
-    """/geocode: per ip per hour."""
-    subject = ip_subject(request)
-    check(db, subject, geocode_limit())
-    record(db, "geocode", subject)
+# --- adding destinations ---------------------------------------------------
 
 
 def check_destination_add(db: Session, owner_id: int) -> None:

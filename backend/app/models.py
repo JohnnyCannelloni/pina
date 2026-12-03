@@ -354,7 +354,7 @@ class LlmOutcome(StrEnum):
     TIMEOUT = "timeout"
     #: failed, or answered with something unusable.
     ERROR = "error"
-    #: answered from intent_cache; no model call, no tokens.
+    #: answered from model_cache; no model call, no tokens.
     CACHE_HIT = "cache_hit"
 
 
@@ -415,46 +415,26 @@ class RateEvent(Base):
     )
 
 
-class IntentCacheEntry(Base):
-    """a model's understanding of a first question, reused for 24 hours.
+class ModelCacheEntry(Base):
+    """a model answer, reused for ANSWER_CACHE_TTL_HOURS (app/model_cache.py).
 
-    keyed by the destination's area, the normalized question and the model,
-    so every guest's copy of the same city shares it (app/intent_cache.py).
+    `kind` says which answer: "intent" (a first question's understanding,
+    shared by every guest's copy of the same city) or "rank" (a ranking of a
+    given set of places). `key` is a hash of everything the answer depends on.
     """
 
-    __tablename__ = "intent_cache"
+    __tablename__ = "model_cache"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String, nullable=False)
     #: hex sha-256 of the key parts.
     key: Mapped[str] = mapped_column(String, nullable=False)
-    #: the cleaned SearchIntent, as json.
-    intent: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
+    value: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
     __table_args__ = (
-        UniqueConstraint("key", name="uq_intent_cache_key"),
+        UniqueConstraint("kind", "key", name="uq_model_cache_kind_key"),
+        Index("ix_model_cache_created_at", "created_at"),
     )
-
-
-class RankCacheEntry(Base):
-    """a model's ranking of a set of candidates, reused for 24 hours.
-
-    keyed by the question, the search it refines (if any), the model, and the
-    candidates in order (app/rank_cache.py): the same question about the same
-    places is answered once.
-    """
-
-    __tablename__ = "rank_cache"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    #: hex sha-256 of the key parts.
-    key: Mapped[str] = mapped_column(String, nullable=False)
-    #: {"picks": [{"source_ref", "reason"}], "note"}.
-    ranking: Mapped[dict[str, object]] = mapped_column(JSONB, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, server_default=func.now()
-    )
-
-    __table_args__ = (UniqueConstraint("key", name="uq_rank_cache_key"),)

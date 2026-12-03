@@ -179,49 +179,6 @@ def test_two_destinations_share_one_set_of_rows(
     assert db_session.query(OsmPlace).count() == 1
 
 
-def test_already_saved_is_per_destination(
-    client: TestClient, venice: Destination, db_session: Session
-) -> None:
-    """places are shared, but "already saved" is per destination."""
-    mestre = Destination(
-        trip_id=venice.trip_id,
-        name="Mestre",
-        latitude=45.4371,
-        longitude=12.3326,
-        south=45.430,
-        west=12.325,
-        north=45.445,
-        east=12.345,
-    )
-    db_session.add(mestre)
-    db_session.commit()
-
-    cache_place(db_session, "node/1", "Shared Café", "cafe", 45.4371, 12.3326)
-
-    saved = client.post(
-        f"/api/destinations/{venice.id}/places",
-        json={
-            "name": "Shared Café",
-            "category": "cafe",
-            "latitude": 45.4371,
-            "longitude": 12.3326,
-            "source": "osm",
-            "source_ref": "node/1",
-        },
-    )
-    assert saved.status_code == 201, saved.text
-
-    in_venice = client.get(
-        f"/api/destinations/{venice.id}/nearby", params=BBOX
-    ).json()["places"]
-    in_mestre = client.get(
-        f"/api/destinations/{mestre.id}/nearby", params=BBOX
-    ).json()["places"]
-
-    assert in_venice[0]["already_saved"] is True
-    assert in_mestre[0]["already_saved"] is False
-
-
 # --- clusters mode -----------------------------------------------------------
 
 

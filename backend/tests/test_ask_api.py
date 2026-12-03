@@ -46,7 +46,7 @@ def geocoded(name: str, at: tuple[float, float]) -> GeocodeResult:
         display_name=f"{name}, Venezia", name=name, latitude=at[0], longitude=at[1],
         south=at[0] - 0.0002, west=at[1] - 0.0002,
         north=at[0] + 0.0002, east=at[1] + 0.0002,
-        osm_ref=f"node/{name}", country_code="it",
+        osm_ref=f"node/{name}",
     )
 
 
@@ -220,22 +220,6 @@ def test_the_model_is_offered_only_cuisines_in_this_destination(
     assert cuisines == ["italian", "seafood"]  # commonest first
 
 
-def test_saved_places_are_marked(
-    client: TestClient, db_session: Session, venice: Destination,
-    fake_llm: FakeLlm, fake_geocoder: FakeGeocoder,
-) -> None:
-    place(db_session, "node/1", "Saved One")
-    client.post(
-        f"/api/destinations/{venice.id}/places",
-        json={"name": "Saved One", "category": "restaurant",
-              "source": "osm", "source_ref": "node/1"},
-    )
-
-    answer = ask(client, venice)
-
-    assert answer["results"][0]["already_saved"] is True
-
-
 # --- where -------------------------------------------------------------------
 
 
@@ -255,7 +239,7 @@ def test_a_named_area_narrows_the_search(
             # a bridge's outline is tiny; the box still covers nearby streets.
             south=rialto[0] - 0.0002, west=rialto[1] - 0.0002,
             north=rialto[0] + 0.0002, east=rialto[1] + 0.0002,
-            osm_ref="way/1", country_code="it",
+            osm_ref="way/1",
         )
     ]
 
@@ -284,7 +268,7 @@ def test_the_city_under_another_name_searches_the_whole_city(
             latitude=CENTER[0], longitude=CENTER[1],
             south=venice.south, west=venice.west,
             north=venice.north, east=venice.east,
-            osm_ref="relation/44741", country_code="it",
+            osm_ref="relation/44741",
         )
     ]
 
@@ -310,7 +294,7 @@ def test_the_most_important_matching_area_wins(
             display_name=name, name=name, latitude=at[0], longitude=at[1],
             south=at[0] - 0.0001, west=at[1] - 0.0001,
             north=at[0] + 0.0001, east=at[1] + 0.0001,
-            osm_ref=f"node/{name}", country_code="it", importance=importance,
+            osm_ref=f"node/{name}", importance=importance,
         )
 
     fake_geocoder.results = [

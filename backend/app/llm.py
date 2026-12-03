@@ -298,9 +298,6 @@ def clean_intent(raw: SearchIntent, city: str, cuisines: list[str]) -> SearchInt
     )
 
 
-# --- providers -----------------------------------------------------------------
-
-
 # --- ranking ----------------------------------------------------------------
 
 RANK_PROMPT = """\
@@ -418,6 +415,9 @@ def clean_picks(reply: RankReply, candidate_ids: set[str]) -> list[Pick]:
         if len(picks) == settings.RANK_MAX_PICKS:
             break
     return picks
+
+
+# --- providers ----------------------------------------------------------------
 
 
 class OllamaProvider:

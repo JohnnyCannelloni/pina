@@ -336,7 +336,6 @@ export function MapView({
   // empty in clusters mode, where the server sent counts instead.
   const visibleSuggestions = nearby.places.filter(
     (suggestion) =>
-      !suggestion.already_saved &&
       !savedRefs.has(suggestion.source_ref) &&
       // drawn once, as a highlighted result.
       !askRefs.has(suggestion.source_ref),

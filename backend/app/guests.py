@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app import limits, model_cache
 from app.config import settings
 from app.db import SessionLocal, get_db
 from app.models import (
@@ -98,10 +99,7 @@ def get_current_owner(
                 _set_cookie(response, token)
             return owner
 
-    # each new guest is a demo trip; cap them per network. (imported here:
-    # app.limits needs get_current_owner from this module.)
-    from app import limits
-
+    # each new guest is a demo trip; cap them per network.
     ip = limits.ip_subject(request)
     limits.check(db, ip, limits.new_guest_limit(), now=now)
     limits.record(db, "guest", ip, now=now)
@@ -269,15 +267,12 @@ def cleanup(db: Session, now: datetime | None = None) -> int:
 
 
 def cleanup_all(db: Session, now: datetime | None = None) -> dict[str, int]:
-    """everything that expires: idle guests, old rate events, stale cache
-    entries. returns how many of each went, leaving out zeros."""
-    from app import intent_cache, limits, rank_cache
-
+    """everything that expires: idle guests, old rate events, stale cached
+    model answers. returns how many of each went, leaving out zeros."""
     counts = {
         "idle guests": cleanup(db, now),
         "rate events": limits.cleanup(db, now),
-        "cache entries": intent_cache.cleanup(db, now),
-        "cached rankings": rank_cache.cleanup(db, now),
+        "cached answers": model_cache.cleanup(db, now),
     }
     return {name: count for name, count in counts.items() if count}
 

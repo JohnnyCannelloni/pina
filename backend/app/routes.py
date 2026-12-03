@@ -21,7 +21,7 @@ caller's guest owner (app/guests.py); someone else's ids answer 404.
 from collections.abc import Callable
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy import func, select
@@ -52,6 +52,7 @@ from app.schemas import (
     Coverage,
     DestinationCreate,
     DestinationDetail,
+    DestinationRead,
     Feature,
     GeocodeCandidate,
     NearbyResponse,
@@ -63,7 +64,7 @@ from app.schemas import (
     TripSummary,
     TripUpdate,
 )
-from app.sync import clamp_area, get_sync_runner
+from app.sync import clamp_area, get_sync_runner, places_in
 
 router = APIRouter(prefix="/api")
 
@@ -80,6 +81,28 @@ CLUSTER_GRID = 8
 
 #: must-go names shown on a trip's card.
 CARD_MUST_GO_NAMES = 3
+
+
+# --- rate limits (app/limits.py) ----------------------------------------------
+
+
+def limit_ask(
+    request: Request,
+    owner: Owner = Depends(get_current_owner),
+    db: Session = Depends(get_db),
+) -> None:
+    """/ask: per minute and per day, for the guest and for the ip."""
+    subjects = (limits.owner_subject(owner.id), limits.ip_subject(request))
+    for subject in subjects:
+        limits.check(db, subject, *limits.ask_limits())
+    limits.record(db, "ask", *subjects)
+
+
+def limit_geocode(request: Request, db: Session = Depends(get_db)) -> None:
+    """/geocode: per ip per hour."""
+    subject = limits.ip_subject(request)
+    limits.check(db, subject, limits.geocode_limit())
+    limits.record(db, "geocode", subject)
 
 
 @router.get("/trips", response_model=list[TripSummary])
@@ -388,7 +411,7 @@ def list_nearby(
         mode="places",
         total=total,
         coverage=coverage,
-        places=ask.to_suggestions(db, destination_id, places),
+        places=ask.to_suggestions(places),
     )
 
 
@@ -398,7 +421,7 @@ def ask_pina(
     payload: AskRequest,
     destination: Destination = Depends(get_owned_destination),
     # after the ownership check, so a 404 isn't counted.
-    _: None = Depends(limits.limit_ask),
+    _: None = Depends(limit_ask),
     db: Session = Depends(get_db),
     llm: LlmProvider = Depends(get_llm),
     geocoder: NominatimClient = Depends(get_geocoder),
@@ -468,7 +491,7 @@ def ask_pina(
         area_label=area.label,
         area_found=area.found,
         total=total,
-        results=ask.assemble(db, destination.id, places, ranking),
+        results=ask.assemble(places, ranking),
         dropped_features=dropped,
         ranked=ranking is not None and bool(ranking.picks),
         note=ranking.note if ranking is not None else None,
@@ -550,7 +573,7 @@ def _coverage_for(db: Session, bbox: BoundingBox) -> Coverage:
 @router.get("/geocode", response_model=list[GeocodeCandidate])
 def geocode(
     q: Annotated[str, Query(min_length=1, description="A place name to look up.")],
-    _: None = Depends(limits.limit_geocode),
+    _: None = Depends(limit_geocode),
     geocoder: NominatimClient = Depends(get_geocoder),
 ) -> list[GeocodeCandidate]:
     """candidate destinations for a typed name. several, so the user picks."""
@@ -679,31 +702,8 @@ def resync_destination(
 def _destination_detail(
     db: Session, destination: Destination
 ) -> DestinationDetail:
-    """a destination plus its cache status, counted in sql."""
-    # by area, since osm_places is global.
-    osm_place_count = db.scalar(
-        select(func.count())
-        .select_from(OsmPlace)
-        .where(
-            OsmPlace.latitude >= destination.south,
-            OsmPlace.latitude <= destination.north,
-            OsmPlace.longitude >= destination.west,
-            OsmPlace.longitude <= destination.east,
-        )
-    ) or 0
-
+    """a destination plus how many places are loaded in its area."""
     return DestinationDetail(
-        id=destination.id,
-        name=destination.name,
-        latitude=destination.latitude,
-        longitude=destination.longitude,
-        south=destination.south,
-        west=destination.west,
-        north=destination.north,
-        east=destination.east,
-        sync_state=SyncState(destination.sync_state),
-        sync_error=destination.sync_error,
-        synced_at=destination.synced_at,
-        suggested_questions=destination.suggested_questions,
-        osm_place_count=osm_place_count,
+        **DestinationRead.model_validate(destination).model_dump(),
+        osm_place_count=places_in(db, destination),
     )

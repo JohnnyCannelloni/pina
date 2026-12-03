@@ -161,7 +161,6 @@ class DestinationCreate(BaseModel):
     north: Latitude
     east: Longitude
     osm_ref: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
-    # other candidate fields the client sends back (e.g. country_code) are ignored.
 
     @model_validator(mode="after")
     def corners_are_ordered(self) -> Self:
@@ -187,7 +186,6 @@ class GeocodeCandidate(BaseModel):
     north: float
     east: float
     osm_ref: str
-    country_code: str | None
 
 
 TripName = Annotated[
@@ -302,8 +300,6 @@ class Suggestion(BaseModel):
     category: Category
     latitude: float
     longitude: float
-    #: already saved to this destination.
-    already_saved: bool
     details: PlaceDetails | None = None
     #: why ask pina picked it, when the model ranked the results.
     reason: str | None = None

@@ -77,7 +77,6 @@ export interface Suggestion {
   /** always set, unlike a Place. */
   latitude: number;
   longitude: number;
-  already_saved: boolean;
   details: PlaceDetails | null;
   /** why ask pina picked it, when the model ranked the results. */
   reason: string | null;
@@ -212,7 +211,6 @@ export interface GeocodeCandidate {
   east: number;
   osm_ref: string;
   /** iso 3166-1 alpha-2. */
-  country_code: string | null;
 }
 
 /** POST body for a new destination: a candidate without its label. */

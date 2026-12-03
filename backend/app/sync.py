@@ -12,11 +12,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Protocol
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.db import SessionLocal
-from app.models import Destination, OsmArea, SyncState
+from app.models import Destination, OsmArea, OsmPlace, SyncState
 from app.overpass import (
     MAX_SPAN_DEGREES,
     OverpassError,
@@ -87,6 +87,21 @@ def covering_area(
         )
         .limit(1)
     )
+
+
+def places_in(db: Session, destination: Destination) -> int:
+    """cached osm places inside a destination's area. by area, not by foreign
+    key, since osm_places is shared by every destination."""
+    return db.scalar(
+        select(func.count())
+        .select_from(OsmPlace)
+        .where(
+            OsmPlace.latitude >= destination.south,
+            OsmPlace.latitude <= destination.north,
+            OsmPlace.longitude >= destination.west,
+            OsmPlace.longitude <= destination.east,
+        )
+    ) or 0
 
 
 def record_area(
