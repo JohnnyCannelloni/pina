@@ -1,27 +1,43 @@
 /**
- * a trip: its destinations, a switcher, and the add form. owns which
- * destination is selected, and that destination's detail (bounds and sync
- * state), which both SyncStatus and DestinationPage need.
+ * a trip: its header, its destinations, a switcher, and the add form. the
+ * selected destination comes from the url (so links and the back button
+ * work); this owns that destination's detail (bounds and sync state), which
+ * both SyncStatus and DestinationPage need.
  */
 
 import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { AddDestination } from "./AddDestination";
-import { deleteDestination, getDestination } from "./api";
+import { deleteDestination, deleteTrip, getDestination, updateTrip } from "./api";
 import { DestinationPage } from "./DestinationPage";
 import { SyncStatus } from "./SyncStatus";
-import type { DestinationDetail, Trip } from "./types";
+import { formatTripDates } from "./tripDates";
+import { TripForm } from "./TripForm";
+import type { DestinationDetail, Trip, TripInput } from "./types";
 
 interface TripPageProps {
   trip: Trip;
+  /** from the url; null or unknown shows the first destination. */
+  destinationId: number | null;
+  /** change the url to this destination (or none). */
+  onSelectDestination: (id: number | null, replace?: boolean) => void;
+  onTripChange: (trip: Trip) => void;
+  onTripDeleted: () => void;
 }
 
-export function TripPage({ trip }: TripPageProps) {
+export function TripPage({
+  trip,
+  destinationId,
+  onSelectDestination,
+  onTripChange,
+  onTripDeleted,
+}: TripPageProps) {
   // kept locally so adding a destination doesn't refetch the trip.
   const [destinations, setDestinations] = useState(trip.destinations);
-  const [selectedId, setSelectedId] = useState<number | null>(
-    trip.destinations[0]?.id ?? null,
-  );
+  const selectedId = destinations.some((d) => d.id === destinationId)
+    ? destinationId
+    : (destinations[0]?.id ?? null);
 
   // full detail for the selected destination; the trip list only has a summary.
   const [detail, setDetail] = useState<DestinationDetail | null>(null);
@@ -73,8 +89,7 @@ export function TripPage({ trip }: TripPageProps) {
   function handleCreated(created: DestinationDetail) {
     setDestinations((current) => [...current, created]);
     // jump to the new city.
-    setSelectedId(created.id);
-    setDetail(created);
+    onSelectDestination(created.id);
   }
 
   /** delete after the user confirmed. state changes only once the api succeeds. */
@@ -92,12 +107,20 @@ export function TripPage({ trip }: TripPageProps) {
 
     const remaining = destinations.filter((d) => d.id !== destinationId);
     setDestinations(remaining);
-    // show the next destination, or the empty state.
-    setSelectedId(remaining[0]?.id ?? null);
+    // show the next destination, or the empty state. replace: the deleted
+    // one's url shouldn't stay in the back history.
+    onSelectDestination(remaining[0]?.id ?? null, true);
   }
 
   return (
     <main className="page">
+      <TripHeader
+        trip={trip}
+        destinationCount={destinations.length}
+        onChange={onTripChange}
+        onDeleted={onTripDeleted}
+      />
+
       <header className="page__header">
         {destinations.length > 1 && (
           <nav className="destinations" aria-label="Destinations">
@@ -108,7 +131,7 @@ export function TripPage({ trip }: TripPageProps) {
                 className={`destchip${
                   destination.id === selectedId ? " destchip--active" : ""
                 }`}
-                onClick={() => setSelectedId(destination.id)}
+                onClick={() => onSelectDestination(destination.id)}
                 aria-current={destination.id === selectedId}
               >
                 {destination.name}
@@ -160,5 +183,91 @@ export function TripPage({ trip }: TripPageProps) {
         />
       </div>
     </main>
+  );
+}
+
+/** the trip's name and dates, with edit and delete. */
+function TripHeader({
+  trip,
+  destinationCount,
+  onChange,
+  onDeleted,
+}: {
+  trip: Trip;
+  /** the live count; trip.destinations is from when the page loaded. */
+  destinationCount: number;
+  onChange: (trip: Trip) => void;
+  onDeleted: () => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const dates = formatTripDates(trip.start_date, trip.end_date);
+
+  async function handleSave(input: TripInput) {
+    onChange(await updateTrip(trip.id, input));
+    setEditing(false);
+  }
+
+  async function handleDelete() {
+    const count = destinationCount;
+    const also =
+      count > 0
+        ? ` This also deletes its ${count} destination${count === 1 ? "" : "s"} and their saved places.`
+        : "";
+    if (!window.confirm(`Delete ${trip.name}?${also}`)) {
+      return;
+    }
+    try {
+      await deleteTrip(trip.id);
+    } catch (caught) {
+      window.alert(
+        caught instanceof Error ? caught.message : "Could not delete the trip.",
+      );
+      return;
+    }
+    onDeleted();
+  }
+
+  if (editing) {
+    return (
+      <div className="tripbar tripbar--editing">
+        <TripForm
+          title="Edit trip"
+          submitLabel="Save"
+          initial={{
+            name: trip.name,
+            start_date: trip.start_date,
+            end_date: trip.end_date,
+          }}
+          onSubmit={handleSave}
+          onCancel={() => setEditing(false)}
+        />
+        <button
+          type="button"
+          className="linkbutton tripbar__delete"
+          onClick={() => void handleDelete()}
+        >
+          Delete this trip
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="tripbar">
+      <Link className="linkbutton tripbar__back" to="/">
+        ← My trips
+      </Link>
+      <div className="tripbar__title">
+        <span className="tripbar__name">{trip.name}</span>
+        {dates && <span className="tripbar__dates">{dates}</span>}
+        <button
+          type="button"
+          className="linkbutton"
+          onClick={() => setEditing(true)}
+        >
+          Edit trip
+        </button>
+      </div>
+    </div>
   );
 }

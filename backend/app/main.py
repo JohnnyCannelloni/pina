@@ -13,6 +13,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import update
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 from starlette.types import Scope
 
@@ -94,7 +95,8 @@ def health() -> dict[str, str]:
 
 
 class FrontendFiles(StaticFiles):
-    """the built frontend, with caching that suits vite's output.
+    """the built frontend, with caching that suits vite's output, and
+    index.html for the app's own routes.
 
     files under assets/ have a content hash in their names, so browsers and
     cloudflare can keep them for a year. index.html is checked every time, so
@@ -102,13 +104,27 @@ class FrontendFiles(StaticFiles):
     """
 
     async def get_response(self, path: str, scope: Scope) -> Response:
-        response = await super().get_response(path, scope)
+        try:
+            response = await super().get_response(path, scope)
+        except StarletteHTTPException as exc:
+            # a page of the app, like /trips/3: the frontend's router draws
+            # it, so a reload or a shared link gets index.html.
+            if exc.status_code != 404 or not _is_app_route(path):
+                raise
+            response = await super().get_response("index.html", scope)
         response.headers["Cache-Control"] = (
             "public, max-age=31536000, immutable"
             if path.startswith("assets/")
             else "no-cache"
         )
         return response
+
+
+def _is_app_route(path: str) -> bool:
+    """a client-side route: not the api, and not a missing file like a.js."""
+    first, _, _ = path.partition("/")
+    last = path.rsplit("/", 1)[-1]
+    return first != "api" and "." not in last
 
 
 def mount_frontend(target: FastAPI, directory: Path) -> bool:

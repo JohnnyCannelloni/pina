@@ -15,6 +15,8 @@ import type {
   Place,
   SearchIntent,
   Trip,
+  TripInput,
+  TripSummary,
 } from "./types";
 
 /** relative: vite proxies /api in dev. */
@@ -98,8 +100,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /** GET /api/trips */
-export function fetchTrips(): Promise<Trip[]> {
-  return request<Trip[]>("/trips");
+export function fetchTrips(): Promise<TripSummary[]> {
+  return request<TripSummary[]>("/trips");
+}
+
+/** GET /api/trips/{id} */
+export function getTrip(tripId: number): Promise<Trip> {
+  return request<Trip>(`/trips/${tripId}`);
+}
+
+/** POST /api/trips */
+export function createTrip(trip: TripInput): Promise<Trip> {
+  return request<Trip>("/trips", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(trip),
+  });
+}
+
+/** PATCH /api/trips/{id}. fields left out stay as they are. */
+export function updateTrip(
+  tripId: number,
+  changes: Partial<TripInput>,
+): Promise<Trip> {
+  return request<Trip>(`/trips/${tripId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
+  });
+}
+
+/** DELETE /api/trips/{id}: the trip, its destinations and saved places. */
+export function deleteTrip(tripId: number): Promise<void> {
+  return request<void>(`/trips/${tripId}`, { method: "DELETE" });
 }
 
 /** GET /api/destinations/{id}/places */

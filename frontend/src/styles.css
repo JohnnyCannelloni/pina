@@ -1120,6 +1120,272 @@ body {
   display: none;
 }
 
+/* --- trips ---------------------------------------------------------------- */
+
+/* my trips is a grid of cards, so it gets more room than the other pages. */
+.page--wide {
+  max-width: 960px;
+}
+
+.trips__summary {
+  font-size: 0.875rem;
+}
+
+.trips {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 1rem;
+}
+
+.trips > li {
+  display: flex;
+}
+
+/* a whole card is the link to its trip; the map cover runs edge to edge. */
+.tripcard {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.tripcard:hover {
+  border-color: var(--accent);
+  box-shadow: 0 2px 10px rgb(0 0 0 / 0.06);
+}
+
+.tripcard:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.tripcard--past {
+  opacity: 0.75;
+}
+
+.tripcard__body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  padding: 0.85rem 1rem 1rem;
+}
+
+.tripcard__name {
+  font-size: 1.125rem;
+  font-weight: 650;
+}
+
+.tripcard__when {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.tripcard__dates {
+  font-size: 0.875rem;
+  color: var(--accent);
+}
+
+.tripcard__meta {
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.tripcard__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  font-size: 0.875rem;
+}
+
+.tripcard__mustgo-count {
+  color: var(--must-go-ink);
+}
+
+.tripcard__mustgos {
+  list-style: none;
+  margin: 0.15rem 0 0;
+  padding: 0;
+  font-size: 0.8125rem;
+  color: var(--must-go-ink);
+}
+
+.tripcard__mustgos > li {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* the dashed "+ new trip" card at the end of the grid. */
+.tripcard--new {
+  font: inherit;
+  font-weight: 600;
+  min-height: 140px;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  border: 2px dashed var(--line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.tripcard__plus {
+  font-size: 2rem;
+  line-height: 1;
+}
+
+.tripbadge {
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+  background: var(--bg);
+  color: var(--ink-muted);
+}
+
+.tripbadge--now {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.tripbadge--upcoming {
+  background: #ccfbf1;
+  color: var(--accent);
+}
+
+.tripcover {
+  height: 140px;
+  background: #e6ebe7;
+  border-bottom: 1px solid var(--line);
+}
+
+.tripcover__map {
+  height: 100%;
+  /* clicks go to the card's link, not the map. */
+  pointer-events: none;
+}
+
+.tripcover .leaflet-control-attribution {
+  font-size: 0.5625rem;
+}
+
+.tripcover--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2rem;
+}
+
+/* --- welcome --------------------------------------------------------------- */
+
+.welcome {
+  position: relative;
+  background: linear-gradient(135deg, #f0fdfa, #ffffff);
+  border: 1px solid #99f6e4;
+  border-radius: var(--radius);
+  padding: 1rem 2.75rem 1rem 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.welcome__title {
+  margin: 0 0 0.25rem;
+  font-size: 1.125rem;
+}
+
+.welcome__lead {
+  margin: 0 0 0.5rem;
+  color: var(--ink-muted);
+}
+
+.welcome__points {
+  list-style: none;
+  margin: 0 0 0.85rem;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.9375rem;
+}
+
+.welcome__cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
+.welcome__close {
+  position: absolute;
+  top: 0.35rem;
+  right: 0.35rem;
+  width: 44px;
+  height: 44px;
+  border: none;
+  background: none;
+  color: var(--ink-muted);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.tripform {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.tripform .form__title {
+  margin: 0;
+}
+
+.tripform__actions {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+/* above the destination: back link, then the trip's name and dates. */
+.tripbar {
+  margin-bottom: 0.25rem;
+}
+
+.tripbar__back {
+  display: inline-block;
+  min-height: 32px;
+}
+
+.tripbar__title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.15rem 0.75rem;
+}
+
+.tripbar__name {
+  font-weight: 650;
+  color: var(--ink-muted);
+}
+
+.tripbar__dates {
+  font-size: 0.875rem;
+  color: var(--accent);
+}
+
+.tripbar__delete {
+  color: var(--error-ink);
+  min-height: 44px;
+}
+
 /* --- states --------------------------------------------------------------- */
 
 .empty {
@@ -1178,6 +1444,20 @@ body {
 @media (min-width: 640px) {
   .page {
     padding: 2rem 1.5rem 4rem;
+  }
+
+  /* trip cards two to a row. */
+  .trips {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .welcome__cta {
+    width: auto;
+  }
+
+  /* the create-trip button sits beside the title. */
+  .tripform .button {
+    align-self: auto;
   }
 
   /* name and category side by side. */

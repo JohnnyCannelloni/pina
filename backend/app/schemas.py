@@ -5,7 +5,7 @@ PlaceCreate is what a client may send; PlaceRead is what the api returns.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
@@ -190,6 +190,39 @@ class GeocodeCandidate(BaseModel):
     country_code: str | None
 
 
+TripName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)
+]
+
+
+def _check_dates(start: date | None, end: date | None) -> None:
+    if start is not None and end is not None and end < start:
+        raise ValueError("The trip can't end before it starts.")
+
+
+class TripCreate(BaseModel):
+    """a new trip. the dates are optional; a trip can be planned before
+    they're known."""
+
+    name: TripName
+    start_date: date | None = None
+    end_date: date | None = None
+
+    @model_validator(mode="after")
+    def dates_in_order(self) -> Self:
+        _check_dates(self.start_date, self.end_date)
+        return self
+
+
+class TripUpdate(BaseModel):
+    """a partial update: only the fields sent change. send a date as null to
+    clear it."""
+
+    name: TripName | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+
+
 class TripRead(BaseModel):
     """a trip with its destinations nested."""
 
@@ -197,7 +230,26 @@ class TripRead(BaseModel):
 
     id: int
     name: str
+    start_date: date | None
+    end_date: date | None
     destinations: list[DestinationRead]
+
+
+class TripStats(BaseModel):
+    """what's saved in a trip, for its card on my trips."""
+
+    place_count: int = 0
+    must_go_count: int = 0
+    #: saved places per category, e.g. {"restaurant": 3, "cafe": 1}.
+    by_category: dict[Category, int] = {}
+    #: up to 3 must-go place names, newest first.
+    must_go_names: list[str] = []
+
+
+class TripSummary(TripRead):
+    """a trip as my trips lists it: TripRead plus its stats."""
+
+    stats: TripStats = TripStats()
 
 
 # --- nearby places -----------------------------------------------------------

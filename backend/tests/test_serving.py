@@ -65,6 +65,21 @@ def test_the_api_and_health_still_win(site: TestClient) -> None:
     assert response.json() == {"detail": "Not Found"}
 
 
+@pytest.mark.parametrize("path", ["/trips/5", "/trips/5/destinations/7"])
+def test_app_routes_get_the_page(site: TestClient, path: str) -> None:
+    """a reload or a shared link on a page of the app still loads it."""
+    response = site.get(path)
+
+    assert response.status_code == 200
+    assert "<title>Pina</title>" in response.text
+    assert response.headers["cache-control"] == "no-cache"
+
+
+def test_a_missing_file_is_still_a_404(site: TestClient) -> None:
+    assert site.get("/assets/missing-abc.js").status_code == 404
+    assert site.get("/api/trips/5/nope").status_code == 404
+
+
 def test_nothing_is_mounted_without_a_build(tmp_path: Path) -> None:
     app = FastAPI()
 
