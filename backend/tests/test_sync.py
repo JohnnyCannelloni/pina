@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import sync as sync_module
 from app.models import Destination, OsmArea, OsmPlace, Place, SyncState
-from app.overpass import MAX_SPAN_DEGREES, OverpassError
+from app.overpass import MAX_SPAN_DEGREES, OverpassError, check_box
 from app.sync import (
     MAX_DESTINATION_SPAN_DEGREES,
     UNEXPECTED_ERROR,
@@ -280,3 +280,43 @@ def test_clamp_area_cuts_a_huge_box_to_the_query_limit() -> None:
     assert north - south <= MAX_DESTINATION_SPAN_DEGREES + 1e-9
     assert east - west <= MAX_DESTINATION_SPAN_DEGREES + 1e-9
     assert MAX_DESTINATION_SPAN_DEGREES == MAX_SPAN_DEGREES
+
+
+#: rome as nominatim returns it: the whole comune, wider than one query.
+ROME = (41.8933203, 12.4829321, 41.6556417, 12.2344669, 42.1410285, 12.8557603)
+
+
+def test_a_clamped_box_passes_the_query_check() -> None:
+    """regression test: rome was clamped to exactly 0.6 degrees, which came
+    out as 0.6000000000000014 in floating point, and the check rejected it."""
+    box = clamp_area(*ROME)
+
+    check_box(*box)  # must not raise
+
+
+@pytest.mark.parametrize("latitude", [-60.123457, -33.8688, 0.0001, 41.8933203, 59.3293])
+@pytest.mark.parametrize("longitude", [-122.4194, -0.1276, 12.4829321, 34.7818, 151.2093])
+def test_any_clamped_box_passes_the_query_check(latitude: float, longitude: float) -> None:
+    box = clamp_area(latitude, longitude, latitude - 2, longitude - 2, latitude + 2, longitude + 2)
+
+    check_box(*box)  # must not raise
+
+
+def test_a_box_really_over_the_limit_is_still_rejected() -> None:
+    with pytest.raises(OverpassError):
+        check_box(41.0, 12.0, 41.0 + MAX_SPAN_DEGREES + 0.0001, 12.5)
+
+
+def test_rome_syncs_end_to_end(
+    db_session: Session,
+    venice: Destination,
+    sync_session_factory: sessionmaker[Session],
+    fake_overpass: FakeOverpass,
+) -> None:
+    venice.south, venice.west, venice.north, venice.east = clamp_area(*ROME)
+    db_session.commit()
+
+    run(venice, sync_session_factory, fake_overpass)
+
+    assert reload(db_session, venice).sync_state == SyncState.READY
+    assert len(fake_overpass.boxes) == 1
