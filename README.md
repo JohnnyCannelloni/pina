@@ -11,6 +11,10 @@ Locally it needs no API keys: Ask Pina runs on Ollama, or on OpenAI with a key.
 
 ## Features
 
+- **Trips.** Plan as many trips as you like, each with optional dates and
+  its own destinations. My trips shows each one as a card with a map of its
+  destinations, how soon it starts, and what's saved. Every page has its own
+  link.
 - **Destinations anywhere.** Search for a city, pick the right match, and its
   restaurants, cafés and sights load in the background.
 - **A live map.** Places load as you pan. Zoomed out, they're grouped into
@@ -308,6 +312,10 @@ backend/
   start.sh         the container's entry point: migrate, then serve
 frontend/
   src/
+    App.tsx        the routes: my trips, a trip, a destination
+    TripsPage.tsx  my trips: the welcome and the trip cards
+    TripCover.tsx  a trip card's map
+    TripPage.tsx   a trip and its destinations
     AskPina.tsx    the chat
     MapView.tsx    the map
     ...

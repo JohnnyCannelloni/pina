@@ -164,7 +164,31 @@ export interface DestinationDetail extends Destination {
 export interface Trip {
   id: number;
   name: string;
+  /** "YYYY-MM-DD", or null when not decided yet. */
+  start_date: string | null;
+  end_date: string | null;
   destinations: Destination[];
+}
+
+/** what's saved in a trip, for its card on my trips. */
+export interface TripStats {
+  place_count: number;
+  must_go_count: number;
+  by_category: Partial<Record<Category, number>>;
+  /** up to 3, newest first. */
+  must_go_names: string[];
+}
+
+/** a trip as GET /api/trips lists it. */
+export interface TripSummary extends Trip {
+  stats: TripStats;
+}
+
+/** what the trip form sends. a null date clears it. */
+export interface TripInput {
+  name: string;
+  start_date: string | null;
+  end_date: string | null;
 }
 
 /** a geocoder candidate, before the user picks one. */

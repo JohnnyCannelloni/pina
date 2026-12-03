@@ -255,6 +255,9 @@ OWNED_ENDPOINTS = [
     ("GET", "/api/destinations/{d}/nearby?" + "&".join(f"{k}={v}" for k, v in BOX.items()), None),
     ("POST", "/api/destinations/{d}/ask", {"question": "pizza"}),
     ("POST", "/api/trips/{t}/destinations", NEW_DESTINATION),
+    ("GET", "/api/trips/{t}", None),
+    ("PATCH", "/api/trips/{t}", {"name": "Mine now"}),
+    ("DELETE", "/api/trips/{t}", None),
 ]
 
 
@@ -282,6 +285,7 @@ def test_another_owners_data_is_a_404(
     db_session.expire_all()
     assert db_session.get(Destination, destination.id) is not None
     assert db_session.get(Place, place.id) is not None
+    assert db_session.get(Trip, destination.trip_id).name == "Italy"
     assert db_session.scalar(
         select(func.count()).select_from(Destination)
         .where(Destination.trip_id == destination.trip_id)

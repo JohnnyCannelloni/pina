@@ -10,12 +10,13 @@ osm_places and osm_areas are shared by everyone and owned by no one.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 
 from sqlalchemy import (
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -102,6 +103,9 @@ class Trip(Base):
         index=True,
     )
     name: Mapped[str] = mapped_column(String, nullable=False)
+    #: optional travel dates. a trip can be planned before they're known.
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -114,6 +118,13 @@ class Trip(Base):
         cascade="all, delete-orphan",
         # stable order across refreshes.
         order_by="Destination.id",
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "start_date IS NULL OR end_date IS NULL OR end_date >= start_date",
+            name="ck_trips_dates_ordered",
+        ),
     )
 
 

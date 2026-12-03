@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     #: the app's own log messages (new guests, cache hits, syncs).
     LOG_LEVEL: str = "INFO"
 
+    # --- trips ---
+
+    #: a guest can't create more trips than this.
+    MAX_TRIPS_PER_OWNER: int = 20
+
     # --- guests (see app/guests.py) ---
 
     #: the cookie that identifies a guest. it holds a random token.
