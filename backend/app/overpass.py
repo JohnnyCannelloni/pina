@@ -59,6 +59,12 @@ TEXT_TAGS: tuple[str, ...] = ("opening_hours", "addr:street")
 #: destinations are clamped to this in app/sync.py, so only older rows hit it.
 MAX_SPAN_DEGREES = 0.6
 
+#: floating-point slack when comparing spans. clamp_area trims a box to
+#: exactly MAX_SPAN_DEGREES, but 12.7829321 - 12.1829321 is
+#: 0.6000000000000014, which a strict check rejected (rome). 1e-9 of a degree
+#: is about 0.1 mm, so nothing really too large gets through.
+SPAN_TOLERANCE = 1e-9
+
 #: tries per query, for responses that mean "busy, try later".
 MAX_ATTEMPTS = 3
 
@@ -141,7 +147,8 @@ def place_tags(tags: object) -> dict[str, object] | None:
 
 def check_box(south: float, west: float, north: float, east: float) -> None:
     """raise OverpassError if the box is too large to query in one go."""
-    if north - south > MAX_SPAN_DEGREES or east - west > MAX_SPAN_DEGREES:
+    limit = MAX_SPAN_DEGREES + SPAN_TOLERANCE
+    if north - south > limit or east - west > limit:
         raise OverpassError(
             f"This destination's area is too large to load in one go "
             f"(at most {MAX_SPAN_DEGREES}° per side). Try adding a smaller "
