@@ -306,7 +306,8 @@ project's own budget are what cap the cost.
 ```
 backend/
   app/
-    routes.py      http endpoints
+    routes/        http endpoints, one module per area: trips, destinations,
+                   places, nearby (the map), ask_pina
     models.py      database tables
     schemas.py     request and response shapes
     ask.py         ask pina's search and replies
@@ -330,7 +331,10 @@ frontend/
     TripCover.tsx  a trip card's map
     TripPage.tsx   a trip and its destinations
     AskPina.tsx    the chat
+    AskResult.tsx  one answer row: the place, pina's reason, save
     MapView.tsx    the map
+    api.ts         every call to the backend
+    useLoad.ts     load data when a page opens
     ...
 Dockerfile         the production image
 ```

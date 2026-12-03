@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.models import Destination, OsmArea, OsmPlace, SyncState
-from app.routes import CLUSTER_THRESHOLD
+from app.routes.nearby import CLUSTER_THRESHOLD
 
 # a box around central venice.
 BBOX = {"south": 45.430, "west": 12.325, "north": 45.445, "east": 12.345}

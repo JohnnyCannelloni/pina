@@ -7,7 +7,7 @@ a 429 with a readable message and a Retry-After header.
 
 postgres rather than memory, so limits survive restarts and deploys. the
 numbers live in settings. the fastapi dependencies that apply these limits
-to requests are in app/routes.py.
+to requests are in app/routes/.
 """
 
 from __future__ import annotations
