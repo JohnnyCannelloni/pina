@@ -1,8 +1,13 @@
-"""the model side of ask pina: turn a question into a SearchIntent.
+"""the model side of ask pina, in two steps:
 
-the model never names places. it fills in a search, and app/ask.py runs it
-against osm_places. structured outputs (a json schema) constrain the answer,
-so `features` and `cuisines` can only be values the data can answer.
+1. extract_intent: the question -> a SearchIntent, which app/ask.py runs
+   against osm_places.
+2. rank_places: the question and the real places that search found -> the
+   best few, each with a reason.
+
+the model never names places. structured outputs (a json schema) constrain
+every answer: `features` and `cuisines` can only be values the data can
+answer, and a ranked id can only be one of the candidates it was shown.
 
 this is the only file that talks to a model. each provider is one class with
 the same methods; LLM_PROVIDER picks one. every call is timed and written to
@@ -14,10 +19,11 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cache
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 import httpx
 import openai
@@ -46,6 +52,9 @@ MAX_NAME_WORDS = 5
 
 #: room for the json answer plus the model's reasoning.
 MAX_OUTPUT_TOKENS = 2000
+
+#: opening hours can be long; the gist is enough to judge "open late".
+MAX_HOURS_CHARS = 80
 
 
 @dataclass(frozen=True)
@@ -77,6 +86,63 @@ class IntentReply:
     usage: Usage
 
 
+@dataclass(frozen=True)
+class Candidate:
+    """a place shown to the model for ranking. only what's in osm_places."""
+
+    #: short and per request ("p1".."p20"), mapped back to source_ref.
+    id: str
+    name: str
+    category: str
+    cuisine: list[str]
+    features: list[str]
+    opening_hours: str | None
+    has_website: bool
+    street: str | None
+    #: from the centre of the search area.
+    distance_m: int
+
+    def row(self) -> dict[str, object]:
+        """compact json for the prompt; empty fields left out to save tokens."""
+        row: dict[str, object] = {
+            "id": self.id, "name": self.name, "category": self.category,
+        }
+        if self.cuisine:
+            row["cuisine"] = self.cuisine
+        if self.features:
+            row["features"] = self.features
+        if self.opening_hours:
+            row["hours"] = self.opening_hours[:MAX_HOURS_CHARS]
+        if self.has_website:
+            row["website"] = True
+        if self.street:
+            row["street"] = self.street
+        row["distance_m"] = self.distance_m
+        return row
+
+
+@dataclass(frozen=True)
+class Pick:
+    """one ranked place: a candidate id and why it fits."""
+
+    id: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class RankReply:
+    """a provider's ranking, before the server checks the ids."""
+
+    picks: list[Pick]
+    #: e.g. when nothing fits well. None otherwise.
+    note: str | None
+    usage: Usage
+
+
+#: what _logged returns: either kind of provider answer.
+_Reply = TypeVar("_Reply", IntentReply, RankReply)
+
+
 class LlmProvider(Protocol):
     """what ask pina needs from a model. one class per provider; tests use a fake."""
 
@@ -91,6 +157,14 @@ class LlmProvider(Protocol):
         cuisines: list[str],
         previous: SearchIntent | None = None,
     ) -> IntentReply: ...
+
+    def rank_places(
+        self,
+        question: str,
+        city: str,
+        candidates: list[Candidate],
+        previous: SearchIntent | None = None,
+    ) -> RankReply: ...
 
 
 # --- shared by every provider ------------------------------------------------
@@ -227,6 +301,125 @@ def clean_intent(raw: SearchIntent, city: str, cuisines: list[str]) -> SearchInt
 # --- providers -----------------------------------------------------------------
 
 
+# --- ranking ----------------------------------------------------------------
+
+RANK_PROMPT = """\
+You help a traveller choose among real places in {city}. You get their \
+request and a list of candidate places found on the map, as JSON.
+
+Pick the {min_picks} to {max_picks} candidates that best fit the request, \
+best first. Pick fewer if fewer fit. For each, give its id and one short \
+reason (at most 25 words) for why it fits this request.
+
+Rules:
+- Use ONLY the data given for each candidate: name, category, cuisine, \
+features, hours, website, street and distance_m (metres from the centre of \
+the search). Never mention ratings, reviews, awards, prices, popularity or \
+anything else that is not in the data. Do not invent details.
+- For vague requests ("cozy", "for a date", "cheap eats", "good for kids", \
+"a quick bite", "open late"), judge from the signals you have, and say which \
+one you used (e.g. "outdoor seating and open until midnight").
+- Closer is better when two candidates fit equally well.
+- If none of the candidates really fit, still pick the closest matches and \
+say so honestly in "note". Otherwise "note" is null.
+- Write the reasons and the note in the language the request is written \
+in (the "Request:" line). The place names, streets and cuisines may be in \
+another language; do not switch to theirs. An English request gets English \
+reasons."""
+
+
+def rank_prompt(city: str) -> str:
+    return RANK_PROMPT.format(
+        city=city,
+        min_picks=settings.RANK_MIN_PICKS,
+        max_picks=settings.RANK_MAX_PICKS,
+    )
+
+
+def rank_input(
+    question: str, candidates: list[Candidate], previous: SearchIntent | None = None
+) -> str:
+    """the user message: the request, any earlier search it refines, and one
+    json row per candidate."""
+    lines = [f"Request: {question}"]
+    if previous is not None:
+        lines.append(
+            "It refines an earlier search: "
+            + previous.model_dump_json(exclude_defaults=True)
+        )
+    lines.append("")
+    lines.append("Candidates:")
+    lines.extend(
+        json.dumps(c.row(), ensure_ascii=False, separators=(",", ":"))
+        for c in candidates
+    )
+    return "\n".join(lines)
+
+
+def rank_schema(ids: list[str]) -> dict[str, object]:
+    """the answer's shape: ids limited to this request's candidates.
+
+    strict-mode style, like intent_schema: every field required, no extras.
+    """
+    return {
+        "type": "object",
+        "properties": {
+            "results": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "enum": ids},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["id", "reason"],
+                    "additionalProperties": False,
+                },
+            },
+            "note": {"type": ["string", "null"]},
+        },
+        "required": ["results", "note"],
+        "additionalProperties": False,
+    }
+
+
+def parse_rank(content: str, usage: Usage) -> RankReply:
+    """the model's json text -> RankReply, or LlmError. ids are checked later,
+    against the candidates, in clean_picks."""
+    try:
+        data = json.loads(content)
+        picks = [
+            Pick(id=str(item["id"]), reason=str(item["reason"]))
+            for item in data["results"]
+        ]
+        note = data.get("note")
+    except (TypeError, ValueError, KeyError) as exc:
+        logger.warning("unusable rank answer: %r", content[:500])
+        raise LlmError("The model's ranking didn't fit the schema.", usage) from exc
+    return RankReply(
+        picks, note if isinstance(note, str) and note.strip() else None, usage
+    )
+
+
+def clean_picks(reply: RankReply, candidate_ids: set[str]) -> list[Pick]:
+    """enforce what the schema can't be trusted to: only real candidate ids,
+    each once, at most RANK_MAX_PICKS, with a reason of sensible length."""
+    picks: list[Pick] = []
+    seen: set[str] = set()
+    for pick in reply.picks:
+        if pick.id not in candidate_ids or pick.id in seen:
+            logger.info("dropping rank pick %r", pick.id)
+            continue
+        seen.add(pick.id)
+        reason = " ".join(pick.reason.split())
+        if len(reason) > settings.RANK_MAX_REASON_CHARS:
+            reason = reason[: settings.RANK_MAX_REASON_CHARS - 1].rstrip() + "…"
+        picks.append(Pick(pick.id, reason))
+        if len(picks) == settings.RANK_MAX_PICKS:
+            break
+    return picks
+
+
 class OllamaProvider:
     """a local ollama server, for development. one http call per question."""
 
@@ -244,18 +437,41 @@ class OllamaProvider:
         cuisines: list[str],
         previous: SearchIntent | None = None,
     ) -> IntentReply:
+        content, usage = self._structured(
+            system_prompt(city, cuisines, previous), question, intent_schema(cuisines)
+        )
+        return IntentReply(parse_intent(content, usage), usage)
+
+    def rank_places(
+        self,
+        question: str,
+        city: str,
+        candidates: list[Candidate],
+        previous: SearchIntent | None = None,
+    ) -> RankReply:
+        content, usage = self._structured(
+            rank_prompt(city),
+            rank_input(question, candidates, previous),
+            rank_schema([c.id for c in candidates]),
+        )
+        return parse_rank(content, usage)
+
+    def _structured(
+        self, system: str, user: str, schema: dict[str, object]
+    ) -> tuple[str, Usage]:
+        """one chat call whose answer must match `schema`. -> (json text, usage)."""
         body = {
             "model": self.model,
             "stream": False,
             # skip qwen3's thinking pass; it doubles the wait for no gain here.
             "think": False,
             "keep_alive": settings.OLLAMA_KEEP_ALIVE,
-            # deterministic: the same question gives the same search.
+            # deterministic: the same question gives the same answer.
             "options": {"temperature": 0},
-            "format": intent_schema(cuisines),
+            "format": schema,
             "messages": [
-                {"role": "system", "content": system_prompt(city, cuisines, previous)},
-                {"role": "user", "content": question},
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
             ],
         }
 
@@ -289,7 +505,7 @@ class OllamaProvider:
             input_tokens=data.get("prompt_eval_count"),
             output_tokens=data.get("eval_count"),
         )
-        return IntentReply(parse_intent(content, usage), usage)
+        return content, usage
 
 
 class OpenAIProvider:
@@ -320,17 +536,45 @@ class OpenAIProvider:
         cuisines: list[str],
         previous: SearchIntent | None = None,
     ) -> IntentReply:
+        content, usage = self._structured(
+            system_prompt(city, cuisines, previous),
+            question,
+            "search_intent",
+            intent_schema(cuisines),
+        )
+        return IntentReply(parse_intent(content, usage), usage)
+
+    def rank_places(
+        self,
+        question: str,
+        city: str,
+        candidates: list[Candidate],
+        previous: SearchIntent | None = None,
+    ) -> RankReply:
+        content, usage = self._structured(
+            rank_prompt(city),
+            rank_input(question, candidates, previous),
+            "ranked_places",
+            rank_schema([c.id for c in candidates]),
+        )
+        return parse_rank(content, usage)
+
+    def _structured(
+        self, system: str, user: str, name: str, schema: dict[str, object]
+    ) -> tuple[str, Usage]:
+        """one responses call whose answer must match `schema`.
+        -> (json text, usage), or LlmError."""
         try:
             response = self.client.responses.create(
                 model=self.model,
-                instructions=system_prompt(city, cuisines, previous),
-                input=question,
+                instructions=system,
+                input=user,
                 reasoning={"effort": self.reasoning_effort},
                 text={
                     "format": {
                         "type": "json_schema",
-                        "name": "search_intent",
-                        "schema": intent_schema(cuisines),
+                        "name": name,
+                        "schema": schema,
                         "strict": True,
                     }
                 },
@@ -361,7 +605,7 @@ class OpenAIProvider:
                 if getattr(part, "type", None) == "refusal":
                     raise LlmError("OpenAI declined to answer.", usage)
 
-        return IntentReply(parse_intent(response.output_text, usage), usage)
+        return response.output_text, usage
 
 
 @cache
@@ -403,27 +647,66 @@ def extract_intent(
 
     raises LlmError (or LlmTimeout) for any failure, so the caller can fall back.
     """
-    started = time.monotonic()
-    try:
-        reply = llm.extract_intent(question, city, cuisines, previous)
-    except LlmError as exc:
-        outcome = LlmOutcome.TIMEOUT if isinstance(exc, LlmTimeout) else LlmOutcome.ERROR
-        logger.warning("%s %s: %s", llm.name, outcome, exc)
-        _record(db, llm, "extract_intent", started, outcome, exc.usage)
-        raise
-    except Exception as exc:
-        # a bug or an sdk surprise must not take ask pina down.
-        logger.exception("%s crashed", llm.name)
-        _record(db, llm, "extract_intent", started, LlmOutcome.ERROR, Usage())
-        raise LlmError("The model call failed unexpectedly.") from exc
-
-    _record(db, llm, "extract_intent", started, LlmOutcome.SUCCESS, reply.usage)
+    reply = _logged(
+        db, llm, "extract_intent",
+        lambda: llm.extract_intent(question, city, cuisines, previous),
+    )
     logger.info("ask %r -> %s", question, reply.intent.model_dump_json())
     return clean_intent(reply.intent, city, cuisines)
 
 
+def rank_places(
+    db: Session,
+    llm: LlmProvider,
+    question: str,
+    city: str,
+    candidates: list[Candidate],
+    previous: SearchIntent | None = None,
+) -> tuple[list[Pick], str | None]:
+    """ask the model to rank the candidates, log the call, and check the picks.
+
+    returns (picks, note). raises LlmError for any failure, or when no valid
+    pick is left, so the caller can show the plain search instead.
+    """
+    reply = _logged(
+        db, llm, "rank",
+        lambda: llm.rank_places(question, city, candidates, previous),
+    )
+    picks = clean_picks(reply, {c.id for c in candidates})
+    if not picks:
+        raise LlmError("The model's ranking named none of the candidates.")
+    logger.info("rank %r -> %s", question, [p.id for p in picks])
+    return picks, reply.note
+
+
+def _logged(
+    db: Session, llm: LlmProvider, operation: str, call: Callable[[], _Reply]
+) -> _Reply:
+    """run one model call, timed, and write it to llm_calls either way.
+
+    raises LlmError (or LlmTimeout) for any failure, including a bug in a
+    provider, so ask pina can always fall back.
+    """
+    started = time.monotonic()
+    try:
+        reply = call()
+    except LlmError as exc:
+        outcome = LlmOutcome.TIMEOUT if isinstance(exc, LlmTimeout) else LlmOutcome.ERROR
+        logger.warning("%s %s %s: %s", llm.name, operation, outcome, exc)
+        _record(db, llm, operation, started, outcome, exc.usage)
+        raise
+    except Exception as exc:
+        # a bug or an sdk surprise must not take ask pina down.
+        logger.exception("%s %s crashed", llm.name, operation)
+        _record(db, llm, operation, started, LlmOutcome.ERROR, Usage())
+        raise LlmError("The model call failed unexpectedly.") from exc
+
+    _record(db, llm, operation, started, LlmOutcome.SUCCESS, reply.usage)
+    return reply
+
+
 def record_cache_hit(db: Session, llm: LlmProvider, operation: str) -> None:
-    """log an answer served from intent_cache: no tokens, nothing spent."""
+    """log an answer served from a cache: no tokens, nothing spent."""
     _record(db, llm, operation, time.monotonic(), LlmOutcome.CACHE_HIT, Usage())
 
 

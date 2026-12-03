@@ -21,7 +21,7 @@ from app.config import settings
 from app.db import get_db
 from app.geocode import GeocodeError, GeocodeResult, get_geocoder
 from app.guests import hash_token
-from app.llm import IntentReply, Usage, get_llm
+from app.llm import Candidate, IntentReply, Pick, RankReply, Usage, get_llm
 from app.main import app
 from app.models import Destination, Owner, Trip
 from app.schemas import SearchIntent
@@ -183,6 +183,12 @@ class FakeLlm:
         self.error: Exception | None = None
         self.calls: list[tuple[str, str, list[str]]] = []
         self.previous: list[SearchIntent | None] = []
+        #: rank_places: (id, reason) pairs to answer with, or None for the
+        #: first three candidates; and an error to raise instead.
+        self.picks: list[tuple[str, str]] | None = None
+        self.note: str | None = None
+        self.rank_error: Exception | None = None
+        self.rank_calls: list[list[Candidate]] = []
 
     def extract_intent(
         self,
@@ -196,6 +202,24 @@ class FakeLlm:
         if self.error is not None:
             raise self.error
         return IntentReply(self.intent, Usage(input_tokens=100, output_tokens=20))
+
+    def rank_places(
+        self,
+        question: str,
+        city: str,
+        candidates: list[Candidate],
+        previous: SearchIntent | None = None,
+    ) -> RankReply:
+        """picks `picks` if set, else the first three candidates in order."""
+        self.rank_calls.append(candidates)
+        if self.rank_error is not None:
+            raise self.rank_error
+        picks = (
+            [Pick(id_, reason) for id_, reason in self.picks]
+            if self.picks is not None
+            else [Pick(c.id, f"{c.name} fits.") for c in candidates[:3]]
+        )
+        return RankReply(picks, self.note, Usage(input_tokens=500, output_tokens=60))
 
 
 @pytest.fixture

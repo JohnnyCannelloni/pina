@@ -24,14 +24,16 @@ from typing import Literal
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from app import fallback, intent_cache
+from app import fallback, intent_cache, rank_cache
 from app.geocode import GeocodeError, GeocodeResult, NominatimClient
 from app.llm import (
+    Candidate,
     LlmError,
     LlmProvider,
     clean_intent,
     extract_intent,
     over_budget,
+    rank_places,
     record_cache_hit,
 )
 from app.models import Category, Destination, OsmPlace, Place
@@ -373,6 +375,17 @@ def search(
     limit: int = RESULT_LIMIT,
 ) -> tuple[int, list[Suggestion]]:
     """run the intent in the box. returns (total matches, closest results)."""
+    total, places = search_places(db, intent, box, limit)
+    return total, to_suggestions(db, destination_id, places)
+
+
+def search_places(
+    db: Session,
+    intent: SearchIntent,
+    box: BoundingBox,
+    limit: int = RESULT_LIMIT,
+) -> tuple[int, list[OsmPlace]]:
+    """search() without building Suggestions: the rows, for ranking."""
     conditions = [
         OsmPlace.latitude >= box.south,
         OsmPlace.latitude <= box.north,
@@ -430,7 +443,149 @@ def search(
     places = db.scalars(
         select(OsmPlace).where(where).order_by(*ordering).limit(limit)
     ).all()
-    return total, to_suggestions(db, destination_id, places)
+    return total, list(places)
+
+
+# --- ranking -----------------------------------------------------------------
+
+#: positions a place moves up for each sign of richer data, before the model
+#: sees the list. small: the search order (name match, distance) still leads.
+RICHNESS_BOOST = 2
+
+
+def richness(place: OsmPlace) -> int:
+    """how much the data says about a place: a website, hours, a cuisine."""
+    tags = place.tags or {}
+    return sum(1 for key in ("website", "opening_hours", "cuisine") if tags.get(key))
+
+
+def prerank(
+    places: list[OsmPlace], keep: int, name_words: list[str] | None = None
+) -> list[OsmPlace]:
+    """the search order, with places the model can judge better moved up a
+    little. the boost never lifts a place above a name match ("pastéis de
+    nata" stays ahead of a restaurant that only has a cuisine tag). stable,
+    so equal scores keep the search order."""
+    words = [fold(word) for word in name_words or []]
+
+    def key(pair: tuple[int, OsmPlace]) -> tuple[int, int]:
+        index, place = pair
+        named = any(word in fold(place.name) for word in words)
+        return (0 if named else 1, index - RICHNESS_BOOST * richness(place))
+
+    return [place for _, place in sorted(enumerate(places), key=key)[:keep]]
+
+
+def distance_m(lat1: float, lon1: float, lat2: float, lon2: float) -> int:
+    """metres between two points. flat-earth is plenty within a city."""
+    dy = (lat2 - lat1) * 111_320
+    dx = (lon2 - lon1) * 111_320 * math.cos(math.radians((lat1 + lat2) / 2))
+    return round(math.hypot(dx, dy))
+
+
+def candidates_for(places: list[OsmPlace], box: BoundingBox) -> list[Candidate]:
+    """the rows the model ranks. ids are p1, p2… in this order."""
+    center_lat, center_lon = box.center
+    candidates = []
+    for index, place in enumerate(places, start=1):
+        tags = place.tags or {}
+        cuisine = tags.get("cuisine")
+        candidates.append(
+            Candidate(
+                id=f"p{index}",
+                name=place.name,
+                category=place.category,
+                cuisine=list(cuisine) if isinstance(cuisine, list) else [],
+                features=[str(f) for f in Feature if has_feature(tags, f)],
+                opening_hours=_text(tags.get("opening_hours")),
+                has_website=bool(tags.get("website")),
+                street=_text(tags.get("addr:street")),
+                distance_m=distance_m(
+                    center_lat, center_lon, place.latitude, place.longitude
+                ),
+            )
+        )
+    return candidates
+
+
+@dataclass(frozen=True)
+class Ranking:
+    #: (place, reason), best first.
+    picks: list[tuple[OsmPlace, str]]
+    note: str | None
+
+
+def rank(
+    db: Session,
+    llm: LlmProvider,
+    question: str,
+    destination: Destination,
+    places: list[OsmPlace],
+    box: BoundingBox,
+    previous: SearchIntent | None = None,
+) -> Ranking | None:
+    """the model's picks among the search results, or None to show the
+    plain search: too few places, over budget, or the model failed. from
+    rank_cache when the same question met the same places before. never
+    raises because of the model."""
+    if len(places) < 2:
+        return None
+
+    by_ref = {place.source_ref: place for place in places}
+    key = rank_cache.cache_key(
+        question, previous, llm.name, llm.model, [p.source_ref for p in places]
+    )
+    cached = rank_cache.get(db, key)
+    if cached is not None:
+        record_cache_hit(db, llm, "rank")
+        return Ranking(
+            [(by_ref[ref], reason) for ref, reason in cached.picks if ref in by_ref],
+            cached.note,
+        )
+
+    if over_budget(db):
+        return None
+
+    candidates = candidates_for(places, box)
+    try:
+        picks, note = rank_places(
+            db, llm, question, destination.name, candidates, previous
+        )
+    except LlmError:
+        return None
+
+    by_id = {candidate.id: place for candidate, place in zip(candidates, places)}
+    ranking = Ranking([(by_id[pick.id], pick.reason) for pick in picks], note)
+    rank_cache.put(
+        db,
+        key,
+        rank_cache.CachedRanking(
+            [(place.source_ref, reason) for place, reason in ranking.picks], note
+        ),
+    )
+    return ranking
+
+
+def assemble(
+    db: Session,
+    destination_id: int,
+    places: list[OsmPlace],
+    ranking: Ranking | None,
+    limit: int = RESULT_LIMIT,
+) -> list[Suggestion]:
+    """the results to show: the picks first, each with its reason, then the
+    rest in search order, so the map and "show more" still have them all."""
+    if ranking is None or not ranking.picks:
+        return to_suggestions(db, destination_id, places[:limit])
+
+    reasons = {place.source_ref: reason for place, reason in ranking.picks}
+    picked = [place for place, _ in ranking.picks]
+    rest = [place for place in places if place.source_ref not in reasons]
+    suggestions = to_suggestions(db, destination_id, (picked + rest)[:limit])
+    return [
+        suggestion.model_copy(update={"reason": reasons.get(suggestion.source_ref)})
+        for suggestion in suggestions
+    ]
 
 
 # --- the reply ---------------------------------------------------------------

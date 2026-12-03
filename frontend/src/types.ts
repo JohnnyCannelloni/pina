@@ -79,6 +79,8 @@ export interface Suggestion {
   longitude: number;
   already_saved: boolean;
   details: PlaceDetails | null;
+  /** why ask pina picked it, when the model ranked the results. */
+  reason: string | null;
 }
 
 /** one grid cell of a zoomed-out view, positioned at its places' average. */
@@ -125,6 +127,11 @@ export interface AskResponse {
   results: Suggestion[];
   /** requested features nothing matched; the search ran without them. */
   dropped_features: Feature[];
+  /** true when the model picked the best results: they come first, each
+   *  with a reason, and the rest follow in search order. */
+  ranked: boolean;
+  /** the model's comment on its picks, e.g. when nothing fits well. */
+  note: string | null;
 }
 
 /** a map rectangle. matches BoundingBox in schemas.py. */

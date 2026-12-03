@@ -305,6 +305,8 @@ class Suggestion(BaseModel):
     #: already saved to this destination.
     already_saved: bool
     details: PlaceDetails | None = None
+    #: why ask pina picked it, when the model ranked the results.
+    reason: str | None = None
 
 
 class Cluster(BaseModel):
@@ -390,3 +392,8 @@ class AskResponse(BaseModel):
     results: list[Suggestion]
     #: requested features that nothing matched, so the search ran without them.
     dropped_features: list[Feature] = []
+    #: true when the model picked the best results; those come first, with a
+    #: reason each, and the rest follow in search order.
+    ranked: bool = False
+    #: the model's comment on the picks, e.g. when nothing fits well.
+    note: str | None = None
