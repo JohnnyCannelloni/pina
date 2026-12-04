@@ -19,7 +19,6 @@ LISBON = GeocodeResult(
     north=38.80,
     east=-9.09,
     osm_ref="relation/5400890",
-    country_code="pt",
 )
 
 
@@ -38,7 +37,6 @@ def test_parse_results_converts_nominatims_bbox_order() -> None:
                 "boundingbox": ["45.4097", "45.4571", "12.2890", "12.3615"],
                 "osm_type": "relation",
                 "osm_id": 44915,
-                "address": {"country_code": "it"},
             }
         ]
     )
@@ -51,7 +49,6 @@ def test_parse_results_converts_nominatims_bbox_order() -> None:
     assert venice.west == 12.2890
     assert venice.east == 12.3615
     assert venice.osm_ref == "relation/44915"
-    assert venice.country_code == "it"
     # ordered the way the database requires.
     assert venice.north > venice.south
     assert venice.east > venice.west
@@ -118,7 +115,6 @@ def _create_body(result: GeocodeResult) -> dict:
         "north": result.north,
         "east": result.east,
         "osm_ref": result.osm_ref,
-        "country_code": result.country_code,
     }
 
 
@@ -162,7 +158,6 @@ def test_create_destination_clamps_an_oversized_area(
         north=36.2,
         east=140.5,
         osm_ref="relation/1543125",
-        country_code="jp",
     )
 
     response = client.post(
@@ -256,7 +251,6 @@ def test_any_location_gets_a_sync(
         north=-48.866,
         east=-123.383,
         osm_ref="relation/999999",
-        country_code=None,
     )
 
     response = client.post(

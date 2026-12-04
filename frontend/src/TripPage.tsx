@@ -5,7 +5,7 @@
  * both SyncStatus and DestinationPage need.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { AddDestination } from "./AddDestination";
@@ -14,6 +14,7 @@ import { DestinationPage } from "./DestinationPage";
 import { SyncStatus } from "./SyncStatus";
 import { formatTripDates } from "./tripDates";
 import { TripForm } from "./TripForm";
+import { useLoad } from "./useLoad";
 import type { DestinationDetail, Trip, TripInput } from "./types";
 
 interface TripPageProps {
@@ -40,40 +41,15 @@ export function TripPage({
     : (destinations[0]?.id ?? null);
 
   // full detail for the selected destination; the trip list only has a summary.
-  const [detail, setDetail] = useState<DestinationDetail | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (selectedId === null) {
-      setDetail(null);
-      return;
-    }
-
-    let active = true;
-    // clear first, so the previous city's map and banner don't flash.
-    setDetail(null);
-    setError(null);
-
-    getDestination(selectedId)
-      .then((fresh) => {
-        if (active) {
-          setDetail(fresh);
-        }
-      })
-      .catch((caught: unknown) => {
-        if (active) {
-          setError(
-            caught instanceof Error
-              ? caught.message
-              : "Could not load this destination.",
-          );
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [selectedId]);
+  const {
+    data: detail,
+    error,
+    setData: setDetail,
+  } = useLoad<DestinationDetail | null>(
+    () =>
+      selectedId === null ? Promise.resolve(null) : getDestination(selectedId),
+    [selectedId],
+  );
 
   // stable, since SyncStatus uses it as an effect dependency.
   const handleDetailUpdate = useCallback((fresh: DestinationDetail) => {
@@ -147,7 +123,7 @@ export function TripPage({
 
       {error !== null && (
         <p className="error" role="alert">
-          <strong>Could not load this destination.</strong> {error}
+          <strong>Could not load this destination.</strong> {error.message}
         </p>
       )}
 

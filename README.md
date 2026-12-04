@@ -50,7 +50,7 @@ source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 alembic upgrade head
-python -m app.seed --cities Lisbon   # loads lisbon's places for the demo trip
+python -m app.places seed Lisbon   # loads lisbon's places for the demo trip
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -137,10 +137,10 @@ cache after that.
 You can also load places from the command line:
 
 ```bash
-python -m app.seed --cities Lisbon Rome        # load cities ahead of time; skips loaded ones
-python -m app.fill_places --list               # destinations and place counts
-python -m app.fill_places --destination 2      # sync one destination
-python -m app.fill_places --all                # sync every destination
+python -m app.places seed Lisbon Rome   # load cities ahead of time; skips loaded ones
+python -m app.places list               # destinations and their place counts
+python -m app.places sync 2             # sync one destination
+python -m app.places sync --all         # sync every destination
 ```
 
 ## How Ask Pina works
@@ -186,12 +186,12 @@ rules. All the numbers below are settings in
 [backend/app/config.py](backend/app/config.py).
 
 - **Answer cache.** The model's understanding of a first question is kept for
-  24 hours (`intent_cache`), keyed by the destination's area, the question
+  24 hours (`model_cache`), keyed by the destination's area, the question
   (case and punctuation ignored) and the model. Every guest's copy of Lisbon
   shares it, so a popular question costs one model call a day. The search
   itself still runs on every request, so results are always fresh. Follow-ups
   aren't cached. A hit is logged in `llm_calls` as `cache_hit`.
-- **Ranking cache.** A ranking is kept for 24 hours (`rank_cache`), keyed by
+- **Ranking cache.** A ranking is kept for 24 hours (`model_cache`), keyed by
   the question, the search it refines, the model and the exact candidates, so
   the demo's suggested questions are ranked once a day.
 - **Daily budget.** Today's spend is estimated from `llm_calls` tokens and the
@@ -274,7 +274,7 @@ Then open <http://localhost:8080>.
 3. **Settings** on the app service: healthcheck path `/health`, and **Wait for
    CI** on, so a push to `main` deploys only after the checks pass.
 4. **Load the demo city** once, from a shell in the running service:
-   `python -m app.seed --cities Lisbon`. Until then, the first guest's demo
+   `python -m app.places seed Lisbon`. Until then, the first guest's demo
    trip loads Lisbon from Overpass.
 5. **Domain.** In Networking, Generate Domain for a `*.up.railway.app` address,
    then add your custom domain. Railway shows a CNAME and a TXT record; add
@@ -306,7 +306,8 @@ project's own budget are what cap the cost.
 ```
 backend/
   app/
-    routes.py      http endpoints
+    routes/        http endpoints, one module per area: trips, destinations,
+                   places, nearby (the map), ask_pina
     models.py      database tables
     schemas.py     request and response shapes
     ask.py         ask pina's search and replies
@@ -317,9 +318,8 @@ backend/
     geocode.py     nominatim lookups
     guests.py      guest cookies, ownership checks, demo trip, cleanup
     limits.py      rate limits
-    intent_cache.py  reusing the model's understanding of a question
-    rank_cache.py  reusing the model's ranking of a set of places
-    seed.py        load cities' places ahead of time
+    model_cache.py reusing model answers (understanding and rankings)
+    places.py      the command for loading places: list, sync, seed
     demo_trip.json the trip every new guest starts with
   alembic/         migrations
   tests/
@@ -331,7 +331,10 @@ frontend/
     TripCover.tsx  a trip card's map
     TripPage.tsx   a trip and its destinations
     AskPina.tsx    the chat
+    AskResult.tsx  one answer row: the place, pina's reason, save
     MapView.tsx    the map
+    api.ts         every call to the backend
+    useLoad.ts     load data when a page opens
     ...
 Dockerfile         the production image
 ```

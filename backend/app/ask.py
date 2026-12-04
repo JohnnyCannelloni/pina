@@ -24,7 +24,7 @@ from typing import Literal
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.orm import Session
 
-from app import fallback, intent_cache, rank_cache
+from app import fallback, model_cache
 from app.geocode import GeocodeError, GeocodeResult, NominatimClient
 from app.llm import (
     Candidate,
@@ -36,7 +36,7 @@ from app.llm import (
     rank_places,
     record_cache_hit,
 )
-from app.models import Category, Destination, OsmPlace, Place
+from app.models import Category, Destination, OsmPlace
 from app.fallback import fold
 from app.schemas import BoundingBox, Feature, PlaceDetails, SearchIntent, Suggestion
 
@@ -134,21 +134,9 @@ def details_for_refs(db: Session, refs: Iterable[str]) -> dict[str, PlaceDetails
     return found
 
 
-def to_suggestions(
-    db: Session, destination_id: int, places: Iterable[OsmPlace]
-) -> list[Suggestion]:
-    """cached places -> Suggestions, marking ones already saved here.
-
-    shared by /nearby and /ask so a place looks the same either way.
-    """
-    saved_refs = set(
-        db.scalars(
-            select(Place.source_ref).where(
-                Place.destination_id == destination_id,
-                Place.source_ref.is_not(None),
-            )
-        )
-    )
+def to_suggestions(places: Iterable[OsmPlace]) -> list[Suggestion]:
+    """cached places -> Suggestions. shared by /nearby and /ask so a place
+    looks the same either way. the frontend knows which are already saved."""
     return [
         Suggestion(
             source_ref=place.source_ref,
@@ -156,7 +144,6 @@ def to_suggestions(
             category=Category(place.category),
             latitude=place.latitude,
             longitude=place.longitude,
-            already_saved=place.source_ref in saved_refs,
             details=details_from_tags(place.tags),
         )
         for place in places
@@ -186,7 +173,7 @@ def understand(
     """the question as a SearchIntent: from the cache, the model, or keywords.
 
     1. a first question someone already asked about this area comes from
-       intent_cache, with no model call.
+       model_cache, with no model call.
     2. over today's budget, the model is skipped.
     3. otherwise the model answers, and a first question's answer is cached.
     keywords (simple search mode) cover a skipped or failed model. never
@@ -194,11 +181,11 @@ def understand(
     """
     key = None
     if previous is None:
-        key = intent_cache.cache_key(destination, question, llm.name, llm.model)
-        cached = intent_cache.get(db, key)
+        key = model_cache.intent_key(destination, question, llm.name, llm.model)
+        cached = model_cache.get(db, model_cache.INTENT, key)
         if cached is not None:
             record_cache_hit(db, llm, "extract_intent")
-            return Understanding(cached, "llm")
+            return Understanding(SearchIntent.model_validate(cached), "llm")
 
     if over_budget(db):
         logger.info("over today's model budget; answering with keywords")
@@ -212,7 +199,7 @@ def understand(
         return _by_keywords(question, destination, cuisines, previous)
 
     if key is not None:
-        intent_cache.put(db, key, intent)
+        model_cache.put(db, model_cache.INTENT, key, intent.model_dump(mode="json"))
     return Understanding(intent, "llm")
 
 
@@ -367,25 +354,13 @@ def resolve_area(
 # --- what --------------------------------------------------------------------
 
 
-def search(
-    db: Session,
-    destination_id: int,
-    intent: SearchIntent,
-    box: BoundingBox,
-    limit: int = RESULT_LIMIT,
-) -> tuple[int, list[Suggestion]]:
-    """run the intent in the box. returns (total matches, closest results)."""
-    total, places = search_places(db, intent, box, limit)
-    return total, to_suggestions(db, destination_id, places)
-
-
 def search_places(
     db: Session,
     intent: SearchIntent,
     box: BoundingBox,
     limit: int = RESULT_LIMIT,
 ) -> tuple[int, list[OsmPlace]]:
-    """search() without building Suggestions: the rows, for ranking."""
+    """run the intent in the box. returns (total matches, the closest rows)."""
     conditions = [
         OsmPlace.latitude >= box.south,
         OsmPlace.latitude <= box.north,
@@ -526,21 +501,21 @@ def rank(
 ) -> Ranking | None:
     """the model's picks among the search results, or None to show the
     plain search: too few places, over budget, or the model failed. from
-    rank_cache when the same question met the same places before. never
+    model_cache when the same question met the same places before. never
     raises because of the model."""
     if len(places) < 2:
         return None
 
     by_ref = {place.source_ref: place for place in places}
-    key = rank_cache.cache_key(
+    key = model_cache.rank_key(
         question, previous, llm.name, llm.model, [p.source_ref for p in places]
     )
-    cached = rank_cache.get(db, key)
+    cached = model_cache.get(db, model_cache.RANK, key)
     if cached is not None:
         record_cache_hit(db, llm, "rank")
         return Ranking(
-            [(by_ref[ref], reason) for ref, reason in cached.picks if ref in by_ref],
-            cached.note,
+            [(by_ref[ref], reason) for ref, reason in cached["picks"] if ref in by_ref],
+            cached["note"],
         )
 
     if over_budget(db):
@@ -556,19 +531,19 @@ def rank(
 
     by_id = {candidate.id: place for candidate, place in zip(candidates, places)}
     ranking = Ranking([(by_id[pick.id], pick.reason) for pick in picks], note)
-    rank_cache.put(
+    model_cache.put(
         db,
+        model_cache.RANK,
         key,
-        rank_cache.CachedRanking(
-            [(place.source_ref, reason) for place, reason in ranking.picks], note
-        ),
+        {
+            "picks": [[place.source_ref, reason] for place, reason in ranking.picks],
+            "note": note,
+        },
     )
     return ranking
 
 
 def assemble(
-    db: Session,
-    destination_id: int,
     places: list[OsmPlace],
     ranking: Ranking | None,
     limit: int = RESULT_LIMIT,
@@ -576,12 +551,12 @@ def assemble(
     """the results to show: the picks first, each with its reason, then the
     rest in search order, so the map and "show more" still have them all."""
     if ranking is None or not ranking.picks:
-        return to_suggestions(db, destination_id, places[:limit])
+        return to_suggestions(places[:limit])
 
     reasons = {place.source_ref: reason for place, reason in ranking.picks}
     picked = [place for place, _ in ranking.picks]
     rest = [place for place in places if place.source_ref not in reasons]
-    suggestions = to_suggestions(db, destination_id, (picked + rest)[:limit])
+    suggestions = to_suggestions((picked + rest)[:limit])
     return [
         suggestion.model_copy(update={"reason": reasons.get(suggestion.source_ref)})
         for suggestion in suggestions

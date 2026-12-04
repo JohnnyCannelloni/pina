@@ -19,8 +19,8 @@ from app.guests import (
     demo_template,
     hash_token,
 )
-from app.models import Destination, OsmArea, OsmPlace, Owner, Place, SyncState, Trip
-from app.seed import seed, seed_city
+from app.models import Destination, OsmArea, OsmPlace, Owner, Place, Trip
+from app.places import seed, seed_city
 from app.sync import MAX_DESTINATION_SPAN_DEGREES, record_area
 from tests.conftest import (
     OWNER_TOKEN,
@@ -366,7 +366,7 @@ def lisbon_match() -> GeocodeResult:
         display_name="Lisboa, Portugal", name="Lisboa",
         latitude=38.71, longitude=-9.14,
         south=38.69, west=-9.23, north=38.80, east=-9.09,
-        osm_ref="relation/5400890", country_code="pt",
+        osm_ref="relation/5400890",
     )
 
 

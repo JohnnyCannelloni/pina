@@ -40,8 +40,6 @@ class GeocodeResult:
     east: float
     #: e.g. "relation/44915". stops the same city being added twice.
     osm_ref: str
-    #: iso 3166-1 alpha-2, e.g. "pt". none when nominatim doesn't say.
-    country_code: str | None
     #: nominatim's 0-1 notability score. ask pina picks areas by this, since
     #: the result order is unreliable for bare names (a "rialto" service road
     #: outranks the rialto market).
@@ -94,15 +92,6 @@ def parse_results(payload: object) -> list[GeocodeResult]:
         if not display_name:
             continue
 
-        # nested under "address" with addressdetails=1. lowercased for the
-        # geofabrik lookup.
-        address = item.get("address")
-        country_code = None
-        if isinstance(address, dict):
-            raw = address.get("country_code")
-            if isinstance(raw, str) and raw.strip():
-                country_code = raw.strip().lower()
-
         results.append(
             GeocodeResult(
                 display_name=display_name,
@@ -116,7 +105,6 @@ def parse_results(payload: object) -> list[GeocodeResult]:
                 north=max_lat,
                 east=max_lon,
                 osm_ref=f"{osm_type}/{osm_id}",
-                country_code=country_code,
                 importance=importance,
             )
         )
@@ -171,8 +159,6 @@ class NominatimClient:
             "q": cleaned,
             "format": "jsonv2",
             "limit": limit,
-            # gives country_code, which the add-destination picker receives.
-            "addressdetails": 1,
         }
         if viewbox is not None:
             south, west, north, east = viewbox

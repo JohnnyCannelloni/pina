@@ -8,6 +8,8 @@
 
 import L from "leaflet";
 
+import { CATEGORY_ICONS, type Category } from "./types";
+
 /** an svg teardrop pin. `glyph` is drawn in the head. */
 function pinSvg(fill: string, stroke: string, glyph: string): string {
   return `
@@ -52,16 +54,6 @@ export const draftIcon = L.divIcon({
   popupAnchor: [0, -32],
 });
 
-/**
- * osm suggestions: a small hollow circle with the category glyph, lighter
- * than a saved pin and still readable when dozens load at once.
- */
-const SUGGESTION_GLYPHS: Record<string, string> = {
-  restaurant: "🍝",
-  cafe: "☕",
-  sight: "🏛",
-};
-
 /** a bubble with a grid cell's count, sized by order of magnitude. */
 export function clusterIcon(count: number): L.DivIcon {
   const size = count >= 1000 ? 56 : count >= 100 ? 46 : count >= 10 ? 38 : 30;
@@ -77,12 +69,17 @@ export function clusterIcon(count: number): L.DivIcon {
   });
 }
 
-/** `highlighted` is an ask pina result: the same circle, bigger, with a thicker ring. */
+/**
+ * osm suggestions: a small hollow circle with the category's icon, lighter
+ * than a saved pin and still readable when dozens load at once.
+ * `highlighted` is an ask pina result: the same circle, bigger, with a
+ * thicker ring.
+ */
 export function suggestionIcon(
-  category: string,
+  category: Category,
   highlighted = false,
 ): L.DivIcon {
-  const glyph = SUGGESTION_GLYPHS[category] ?? "•";
+  const glyph = CATEGORY_ICONS[category];
   const size = highlighted ? 34 : 26;
   return L.divIcon({
     html: `<span class="pina-suggestion__glyph">${glyph}</span>`,

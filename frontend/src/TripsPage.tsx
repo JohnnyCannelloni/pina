@@ -3,7 +3,7 @@
  * cover, dates and status, what's saved), and a card to start a new one.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { createTrip, fetchTrips } from "./api";
@@ -15,6 +15,7 @@ import {
   tripTiming,
 } from "./tripDates";
 import { TripForm } from "./TripForm";
+import { useLoad } from "./useLoad";
 import {
   CATEGORY_ICONS,
   CATEGORY_LABELS,
@@ -27,29 +28,11 @@ const WELCOME_DISMISSED_KEY = "pina.welcomeDismissed";
 
 export function TripsPage() {
   const navigate = useNavigate();
-  const [trips, setTrips] = useState<TripSummary[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data: trips, error } = useLoad(
+    async () => sortByTiming(await fetchTrips()),
+    [],
+  );
   const [creating, setCreating] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    fetchTrips()
-      .then((loaded) => {
-        if (active) {
-          setTrips(sortByTiming(loaded));
-        }
-      })
-      .catch((caught: unknown) => {
-        if (active) {
-          setError(
-            caught instanceof Error ? caught.message : "Could not load trips.",
-          );
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   async function handleCreate(input: TripInput) {
     const created = await createTrip(input);
@@ -79,7 +62,7 @@ export function TripsPage() {
 
       {error !== null && (
         <p className="error" role="alert">
-          <strong>Could not load your trips.</strong> {error}
+          <strong>Could not load your trips.</strong> {error.message}
         </p>
       )}
 

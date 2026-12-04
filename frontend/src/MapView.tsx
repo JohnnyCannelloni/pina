@@ -181,6 +181,14 @@ function SuggestionLoader({
   return null;
 }
 
+/** fly to a marker, at least at street level, then open its popup. */
+function flyToMarker(map: L.Map, marker: L.Marker) {
+  map.flyTo(marker.getLatLng(), Math.max(map.getZoom(), MAX_FIT_ZOOM), {
+    duration: 0.6,
+  });
+  map.once("moveend", () => marker.openPopup());
+}
+
 /** pans to the focused place and opens its popup. */
 function FlyToFocused({
   focusedPlaceId,
@@ -196,13 +204,9 @@ function FlyToFocused({
       return;
     }
     const marker = markers.current?.get(focusedPlaceId);
-    if (!marker) {
-      return;
+    if (marker) {
+      flyToMarker(map, marker);
     }
-    map.flyTo(marker.getLatLng(), Math.max(map.getZoom(), MAX_FIT_ZOOM), {
-      duration: 0.6,
-    });
-    map.once("moveend", () => marker.openPopup());
   }, [focusedPlaceId, map, markers]);
 
   return null;
@@ -251,10 +255,7 @@ function ShowAskResults({
     if (focusedRef !== null) {
       const marker = markers.current?.get(focusedRef);
       if (marker) {
-        map.flyTo(marker.getLatLng(), Math.max(map.getZoom(), MAX_FIT_ZOOM), {
-          duration: 0.6,
-        });
-        map.once("moveend", () => marker.openPopup());
+        flyToMarker(map, marker);
         return;
       }
     }
@@ -336,7 +337,6 @@ export function MapView({
   // empty in clusters mode, where the server sent counts instead.
   const visibleSuggestions = nearby.places.filter(
     (suggestion) =>
-      !suggestion.already_saved &&
       !savedRefs.has(suggestion.source_ref) &&
       // drawn once, as a highlighted result.
       !askRefs.has(suggestion.source_ref),

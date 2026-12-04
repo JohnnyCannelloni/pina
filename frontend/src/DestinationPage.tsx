@@ -12,6 +12,7 @@ import { deletePlace, fetchPlaces } from "./api";
 import { ASK_PAGE_SIZE, AskPina } from "./AskPina";
 import { MapView } from "./MapView";
 import { PlaceList } from "./PlaceList";
+import { useLoad } from "./useLoad";
 import type {
   AskResponse,
   Bounds,
@@ -33,9 +34,14 @@ export function DestinationPage({
   destination,
   onDelete,
 }: DestinationPageProps) {
-  const [places, setPlaces] = useState<Place[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  // from the database on open; nothing is cached in the browser.
+  const {
+    data: loaded,
+    loading,
+    error: loadError,
+    setData: setPlaces,
+  } = useLoad(() => fetchPlaces(destination.id), [destination.id]);
+  const places = loaded ?? [];
   const [view, setView] = useState<View>("places");
 
   // which place the map should fly to. set by the list, used by the map.
@@ -84,48 +90,18 @@ export function DestinationPage({
     setFocusedRef(null);
   }, [destination.id]);
 
-  // load from the database on mount; nothing is cached in the browser.
-  useEffect(() => {
-    let active = true;
-
-    async function load() {
-      setLoading(true);
-      setLoadError(null);
-      try {
-        const loaded = await fetchPlaces(destination.id);
-        // ignore the result if the destination changed or we unmounted.
-        if (active) {
-          setPlaces(loaded);
-        }
-      } catch (caught) {
-        if (active) {
-          setLoadError(
-            caught instanceof Error ? caught.message : "Could not load places.",
-          );
-        }
-      } finally {
-        if (active) {
-          setLoading(false);
-        }
-      }
-    }
-
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [destination.id]);
-
   /** add the saved row returned by the api. */
   function handleSaved(place: Place) {
-    setPlaces((current) => [place, ...current]);
+    setPlaces((current) => [place, ...(current ?? [])]);
   }
 
   /** delete a place after the user confirmed. state changes only once the api succeeds. */
   async function handleDeletePlace(placeId: number) {
     try {
       await deletePlace(destination.id, placeId);
-      setPlaces((current) => current.filter((place) => place.id !== placeId));
+      setPlaces((current) =>
+        (current ?? []).filter((place) => place.id !== placeId),
+      );
       if (focusedPlaceId === placeId) {
         setFocusedPlaceId(null);
       }
@@ -233,7 +209,7 @@ export function DestinationPage({
         {/* a failed load offers a reload; there's no form state to keep. */}
         {!loading && loadError !== null && (
           <p className="error" role="alert">
-            <strong>Could not load places.</strong> {loadError}
+            <strong>Could not load places.</strong> {loadError.message}
             <button
               type="button"
               className="linkbutton"

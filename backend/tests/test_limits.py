@@ -8,10 +8,10 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import geocode, intent_cache, limits
+from app import geocode, limits, model_cache
 from app.config import settings
 from app.llm import LlmTimeout, spend_today
-from app.models import Destination, IntentCacheEntry, LlmCall, RateEvent
+from app.models import Destination, LlmCall, ModelCacheEntry, RateEvent
 from app.schemas import SearchIntent
 from tests.conftest import FakeGeocoder, FakeLlm, add_venice, make_owner
 
@@ -277,29 +277,40 @@ def test_fallback_answers_are_not_cached(
 def test_a_cached_answer_expires(
     db_session: Session, venice: Destination
 ) -> None:
-    key = intent_cache.cache_key(venice, "coffee", "fake", "fake-1")
+    key = model_cache.intent_key(venice, "coffee", "fake", "fake-1")
     now = datetime.now(UTC)
-    intent_cache.put(db_session, key, SearchIntent(category="cafe"), now=now - timedelta(hours=25))
+    model_cache.put(
+        db_session, model_cache.INTENT, key, {"category": "cafe"},
+        now=now - timedelta(hours=25),
+    )
 
-    assert intent_cache.get(db_session, key, now=now) is None
-    assert intent_cache.cleanup(db_session, now=now) == 1
-    assert db_session.scalars(select(IntentCacheEntry)).all() == []
+    assert model_cache.get(db_session, model_cache.INTENT, key, now=now) is None
+    assert model_cache.cleanup(db_session, now=now) == 1
+    assert db_session.scalars(select(ModelCacheEntry)).all() == []
 
 
-def test_the_cache_key_depends_on_area_question_and_model(venice: Destination) -> None:
-    key = intent_cache.cache_key(venice, "Coffee!", "openai", "gpt-6-luna")
+def test_the_kinds_of_answer_are_kept_apart(db_session: Session) -> None:
+    """an intent and a ranking never answer for each other, even with one key."""
+    model_cache.put(db_session, model_cache.INTENT, "same", {"category": "cafe"})
+
+    assert model_cache.get(db_session, model_cache.RANK, "same") is None
+    assert model_cache.get(db_session, model_cache.INTENT, "same") == {"category": "cafe"}
+
+
+def test_the_intent_key_depends_on_area_question_and_model(venice: Destination) -> None:
+    key = model_cache.intent_key(venice, "Coffee!", "openai", "gpt-6-luna")
 
     # same meaning, different spelling of the question: same key.
-    assert key == intent_cache.cache_key(venice, "  coffee ", "openai", "gpt-6-luna")
+    assert key == model_cache.intent_key(venice, "  coffee ", "openai", "gpt-6-luna")
     # another model, or another question: another key.
-    assert key != intent_cache.cache_key(venice, "coffee", "openai", "other-model")
-    assert key != intent_cache.cache_key(venice, "tea", "openai", "gpt-6-luna")
+    assert key != model_cache.intent_key(venice, "coffee", "openai", "other-model")
+    assert key != model_cache.intent_key(venice, "tea", "openai", "gpt-6-luna")
 
     # a box moved by ~10 m rounds the same; ~1 km doesn't.
     venice.south += 0.0001
-    assert key == intent_cache.cache_key(venice, "coffee", "openai", "gpt-6-luna")
+    assert key == model_cache.intent_key(venice, "coffee", "openai", "gpt-6-luna")
     venice.south += 0.01
-    assert key != intent_cache.cache_key(venice, "coffee", "openai", "gpt-6-luna")
+    assert key != model_cache.intent_key(venice, "coffee", "openai", "gpt-6-luna")
 
 
 # --- the nominatim throttle --------------------------------------------------
