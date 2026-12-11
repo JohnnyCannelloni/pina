@@ -1,5 +1,5 @@
 """the map: cached osm places in a viewport, or cluster counts when there
-are too many, and whether the area has been loaded at all."""
+are too many, whether the area has been loaded at all, and search by name."""
 
 from typing import Annotated
 
@@ -13,7 +13,7 @@ from app import ask
 from app.db import get_db
 from app.guests import get_owned_destination
 from app.models import Category, Destination, OsmArea, OsmPlace
-from app.schemas import BoundingBox, Cluster, Coverage, NearbyResponse
+from app.schemas import BoundingBox, Cluster, Coverage, NearbyResponse, Suggestion
 
 router = APIRouter()
 
@@ -169,3 +169,51 @@ def _coverage_for(db: Session, bbox: BoundingBox) -> Coverage:
             overlaps = True
 
     return Coverage.PARTIAL if overlaps else Coverage.MISSING
+
+
+#: the most places a name search returns. it's for finding one you know.
+SEARCH_LIMIT = 10
+
+
+def _escape_like(text: str) -> str:
+    """make %, _ and \\ in user input match literally inside a LIKE pattern."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+@router.get("/destinations/{destination_id}/search", response_model=list[Suggestion])
+def search_by_name(
+    destination_id: int,
+    q: Annotated[
+        str,
+        Query(min_length=2, max_length=80, description="Part of the place's name."),
+    ],
+    destination: Destination = Depends(get_owned_destination),
+    db: Session = Depends(get_db),
+) -> list[Suggestion]:
+    """cached osm places in the destination whose name contains `q`.
+
+    case and accents are ignored ("cafe" finds "Café"): both sides go through
+    postgres's unaccent() and ILIKE. names starting with `q` come first, then
+    shorter names, which are usually the closer match. no model is called.
+    """
+    needle = func.unaccent(_escape_like(q.strip()))
+    name = func.unaccent(OsmPlace.name)
+
+    stmt = (
+        select(OsmPlace)
+        .where(
+            OsmPlace.latitude >= destination.south,
+            OsmPlace.latitude <= destination.north,
+            OsmPlace.longitude >= destination.west,
+            OsmPlace.longitude <= destination.east,
+            name.ilike(func.concat("%", needle, "%"), escape="\\"),
+        )
+        .order_by(
+            # True sorts after False, so desc() puts prefix matches first.
+            name.ilike(func.concat(needle, "%"), escape="\\").desc(),
+            func.length(OsmPlace.name),
+            OsmPlace.name,
+        )
+        .limit(SEARCH_LIMIT)
+    )
+    return ask.to_suggestions(db.scalars(stmt))

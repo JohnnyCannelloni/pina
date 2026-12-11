@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.geocode import GeocodeError, GeocodeResult, parse_results
 from app.models import Destination, OsmPlace, Place, SyncState
 from app.sync import MAX_DESTINATION_SPAN_DEGREES
-from tests.conftest import FakeGeocoder, RecordingSyncRunner
+from tests.conftest import FakeGeocoder, RecordingSyncRunner, add_osm_place
 
 LISBON = GeocodeResult(
     display_name="Lisbon, Portugal",
@@ -281,10 +281,11 @@ def test_delete_a_destination(client: TestClient, venice: Destination) -> None:
 def test_deleting_a_destination_deletes_its_saved_places(
     client: TestClient, venice: Destination, db_session: Session
 ) -> None:
-    client.post(
-        f"/api/destinations/{venice.id}/places",
-        json={"name": "Caffè Florian", "category": "cafe"},
+    add_osm_place(db_session, "node/1", "Caffè Florian")
+    saved = client.post(
+        f"/api/destinations/{venice.id}/places", json={"source_ref": "node/1"}
     )
+    assert saved.status_code == 201, saved.text
 
     client.delete(f"/api/destinations/{venice.id}")
 

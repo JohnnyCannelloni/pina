@@ -20,6 +20,9 @@ Locally it needs no API keys: Ask Pina runs on Ollama, or on OpenAI with a key.
 - **A live map.** Places load as you pan. Zoomed out, they're grouped into
   numbered bubbles. Filter by category, and save a place in two taps.
 - **Ask Pina.** A chat that turns your request into a search. Results are always real places from the map data.
+- **Search by name.** Know the place already? Type part of its name, with or
+  without accents. Only places in the map data can be saved, so every saved
+  place has real details and a real pin.
 - **Place details.** Cuisine, opening hours, website, phone and features like
   outdoor seating or vegan options, wherever OpenStreetMap has them.
 - **Photos.** Every place links to its Google Maps page for photos and reviews.
@@ -332,6 +335,7 @@ frontend/
     TripPage.tsx   a trip and its destinations
     AskPina.tsx    the chat
     AskResult.tsx  one answer row: the place, pina's reason, save
+    PlaceSearch.tsx  find a place by name
     MapView.tsx    the map
     api.ts         every call to the backend
     useLoad.ts     load data when a page opens
@@ -342,6 +346,6 @@ Dockerfile         the production image
 ## Not built yet
 
 - Review summaries from the web, through a self-hosted SearXNG
-- Editing a saved place, or moving its pin
+- Notes on a saved place, and marking it visited
 - Accounts (guests only for now) and sharing
 - Itineraries

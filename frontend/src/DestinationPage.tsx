@@ -1,5 +1,5 @@
 /**
- * a destination page: ask pina, the save form, and the places/map toggle.
+ * a destination page: ask pina, search by name, and the places/map toggle.
  *
  * owns the `places` array that both views read, so they can't disagree and
  * switching tabs refetches nothing.
@@ -7,11 +7,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { AddPlaceForm } from "./AddPlaceForm";
 import { deletePlace, fetchPlaces } from "./api";
 import { ASK_PAGE_SIZE, AskPina } from "./AskPina";
 import { MapView } from "./MapView";
 import { PlaceList } from "./PlaceList";
+import { PlaceSearch } from "./PlaceSearch";
 import { useLoad } from "./useLoad";
 import type {
   AskResponse,
@@ -53,6 +53,17 @@ export function DestinationPage({
   const [focusedRef, setFocusedRef] = useState<string | null>(null);
   // how many results are shown. the map draws the same slice.
   const [askShown, setAskShown] = useState(ASK_PAGE_SIZE);
+
+  // search-by-name results. the map draws whichever of these and ask pina's
+  // answer changed last; clearing the search brings ask pina's back.
+  const [searchResults, setSearchResults] = useState<Suggestion[] | null>(null);
+  const [mapShows, setMapShows] = useState<"ask" | "search">("ask");
+  const handleSearchResults = useCallback((results: Suggestion[] | null) => {
+    setSearchResults(results);
+    if (results !== null) {
+      setMapShows("search");
+    }
+  }, []);
 
   // the map's visible area, for questions that name no area. a ref, since it
   // changes on every pan and nothing needs to re-render.
@@ -122,6 +133,7 @@ export function DestinationPage({
     setAskAnswer(answer);
     setFocusedRef(null);
     setAskShown(ASK_PAGE_SIZE);
+    setMapShows("ask");
   }
 
   /** "show on map" for an ask result. a result saved since then is a saved
@@ -135,6 +147,11 @@ export function DestinationPage({
     setFocusedRef(result.source_ref);
     goToMap();
   }
+
+  const mapResults =
+    mapShows === "search" && searchResults !== null
+      ? searchResults
+      : (askAnswer?.results.slice(0, askShown) ?? []);
 
   return (
     <section>
@@ -169,10 +186,23 @@ export function DestinationPage({
         // only while the map is open; otherwise the whole destination is searched.
         getViewport={() => (view === "map" ? viewport.current : null)}
         onSaved={handleSaved}
-        onShowOnMap={handleShowResult}
+        onShowOnMap={(result) => {
+          setMapShows("ask");
+          handleShowResult(result);
+        }}
       />
 
-      <AddPlaceForm destination={destination} onSaved={handleSaved} />
+      <PlaceSearch
+        destination={destination}
+        places={places}
+        results={searchResults}
+        onResults={handleSearchResults}
+        onSaved={handleSaved}
+        onShowOnMap={(result) => {
+          setMapShows("search");
+          handleShowResult(result);
+        }}
+      />
 
       <div className="card" ref={viewCard}>
         {/* tablist + aria-selected: announced as a view switcher. */}
@@ -234,10 +264,10 @@ export function DestinationPage({
               places={places}
               destination={destination}
               onShowList={() => setView("places")}
-              // map saves go into the same state as manual ones.
+              // map saves go into the same state as the other saves.
               onSaved={handleSaved}
               focusedPlaceId={focusedPlaceId}
-              askResults={askAnswer?.results.slice(0, askShown) ?? []}
+              askResults={mapResults}
               focusedRef={focusedRef}
               onViewportChange={handleViewportChange}
             />

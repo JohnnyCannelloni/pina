@@ -11,7 +11,6 @@ import type {
   GeocodeCandidate,
   NearbyResponse,
   NewDestination,
-  NewPlace,
   Place,
   SearchIntent,
   Suggestion,
@@ -142,35 +141,33 @@ export function fetchPlaces(destinationId: number): Promise<Place[]> {
   return request<Place[]>(`/destinations/${destinationId}/places`);
 }
 
-/** POST /api/destinations/{id}/places. returns the saved place with its id. */
-export function createPlace(
-  destinationId: number,
-  place: NewPlace,
-): Promise<Place> {
-  return sendJson<Place>(
-    `/destinations/${destinationId}/places`,
-    "POST",
-    place,
-  );
-}
-
-/** save an osm suggestion (a map marker or an ask pina result) as a place. */
+/**
+ * POST /api/destinations/{id}/places: save a map place (a marker, an ask pina
+ * result or a search result). only its osm id is sent; the server copies the
+ * name, category and pin from its own data. returns the saved place.
+ */
 export function saveSuggestion(
   destinationId: number,
   suggestion: Suggestion,
   mustGo = false,
 ): Promise<Place> {
-  return createPlace(destinationId, {
-    name: suggestion.name,
-    category: suggestion.category,
-    must_go: mustGo,
-    // coordinates come from osm.
-    latitude: suggestion.latitude,
-    longitude: suggestion.longitude,
-    // marks it as an osm place, so it shows as saved everywhere.
-    source: "osm",
+  return sendJson<Place>(`/destinations/${destinationId}/places`, "POST", {
     source_ref: suggestion.source_ref,
+    must_go: mustGo,
   });
+}
+
+/** GET /api/destinations/{id}/search?q=: map places by name, at most 10. */
+export function searchPlaces(
+  destinationId: number,
+  query: string,
+  signal?: AbortSignal,
+): Promise<Suggestion[]> {
+  const params = new URLSearchParams({ q: query });
+  return request<Suggestion[]>(
+    `/destinations/${destinationId}/search?${params}`,
+    { signal },
+  );
 }
 
 /** DELETE /api/destinations/{id}/places/{placeId} */

@@ -31,8 +31,8 @@ export function PlaceList({
       <div className="empty" role="status">
         <p className="empty__title">No places saved for {destinationName} yet.</p>
         <p className="empty__hint">
-          Add one above, ask Pina, or open the Map to find places near{" "}
-          {destinationName}.
+          Ask Pina, search by name above, or open the Map to find places
+          near {destinationName}.
         </p>
       </div>
     );

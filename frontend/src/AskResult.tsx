@@ -16,7 +16,8 @@ import {
   type Suggestion,
 } from "./types";
 
-/** the summary line under a result: category, cuisine, a couple of features. */
+/** the summary line under a result: category, cuisine, a couple of features,
+ *  and the street when known, which tells a chain's branches apart. */
 function summary(result: Suggestion): string {
   const parts: string[] = [CATEGORY_LABELS[result.category]];
   const details = result.details;
@@ -25,6 +26,9 @@ function summary(result: Suggestion): string {
       parts.push(details.cuisine.slice(0, 2).map(formatCuisine).join(", "));
     }
     parts.push(...details.features.slice(0, 2).map((f) => FEATURE_LABELS[f]));
+    if (details.street) {
+      parts.push(details.street);
+    }
   }
   return parts.join(" · ");
 }

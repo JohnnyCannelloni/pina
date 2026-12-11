@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from app import ask
 from app.db import get_db
 from app.guests import get_owned_destination
-from app.models import Destination, Place
+from app.models import Destination, OsmPlace, Place, PlaceSource
 from app.schemas import PlaceCreate, PlaceRead
 
 router = APIRouter()
@@ -55,19 +55,27 @@ def create_place(
     destination: Destination = Depends(get_owned_destination),
     db: Session = Depends(get_db),
 ) -> PlaceRead:
-    """save one place. validation happens in PlaceCreate."""
+    """save a map place. only places in osm_places can be saved, and the
+    name, category and pin come from that row, not from the request."""
+
+    osm = db.scalar(select(OsmPlace).where(OsmPlace.source_ref == payload.source_ref))
+    if osm is None:
+        # the url is fine; it's the body that points at nothing, hence 422.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="This place isn't in Pina's map data.",
+        )
 
     # destination_id comes from the url, never the body.
     place = Place(
         destination_id=destination.id,
-        name=payload.name,
-        # store the plain string the check constraint expects.
-        category=str(payload.category),
+        name=osm.name,
+        category=osm.category,
         must_go=payload.must_go,
-        latitude=payload.latitude,
-        longitude=payload.longitude,
-        source=str(payload.source),
-        source_ref=payload.source_ref,
+        latitude=osm.latitude,
+        longitude=osm.longitude,
+        source=str(PlaceSource.OSM),
+        source_ref=osm.source_ref,
     )
 
     # refresh picks up the generated id and created_at.
@@ -82,7 +90,7 @@ def create_place(
         if "ix_places_destination_source_ref" in str(exc.orig):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"'{payload.name}' is already saved to this destination.",
+                detail=f"'{osm.name}' is already saved to this destination.",
             ) from exc
         raise
 

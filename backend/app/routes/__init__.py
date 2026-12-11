@@ -12,9 +12,10 @@ caller's guest owner (app/guests.py); someone else's ids answer 404.
     DELETE /api/destinations/{id}                remove it and its saved places
     POST   /api/destinations/{id}/sync           re-run / resume the sync
     GET    /api/destinations/{id}/places         saved places
-    POST   /api/destinations/{id}/places         save a place
+    POST   /api/destinations/{id}/places         save a map place
     DELETE /api/destinations/{id}/places/{pid}   remove a saved place
     GET    /api/destinations/{id}/nearby         cached osm places in a viewport
+    GET    /api/destinations/{id}/search         cached osm places by name
     POST   /api/destinations/{id}/ask            ask pina: a question -> places
 """
 

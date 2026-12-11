@@ -1,6 +1,6 @@
 /**
  * shows whether a destination's places have arrived, and polls while they
- * arrive. never blocks manual saves, which write to `places` independently.
+ * arrive. nothing else waits for it: the page works with whatever has arrived.
  */
 
 import { useEffect, useState } from "react";
@@ -70,7 +70,7 @@ export function SyncStatus({ destination, onUpdate }: SyncStatusProps) {
         <span className="sync__spinner" aria-hidden="true" />
         Finding places in {destination.name} — asking OpenStreetMap…
         <span className="sync__hint">
-          You can keep adding places by hand while this runs.
+          Search, Ask Pina and the map fill in as places arrive.
         </span>
       </p>
     );

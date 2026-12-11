@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app import llm as llm_module
 from app.geocode import GeocodeError, GeocodeResult
 from app.llm import LlmError, LlmTimeout, OllamaProvider, clean_intent
-from app.models import Category, Destination, OsmPlace
+from app.models import Category, Destination, OsmPlace, Place
 from app.schemas import Feature, SearchIntent
 from tests.conftest import FakeGeocoder, FakeLlm
 
@@ -602,16 +602,13 @@ def test_nearby_and_saved_places_carry_details(
     assert nearby["places"][0]["details"]["cuisine"] == ["italian"]
 
     saved = client.post(
-        f"/api/destinations/{venice.id}/places",
-        json={"name": "Da Mario", "category": "restaurant",
-              "source": "osm", "source_ref": "node/1"},
+        f"/api/destinations/{venice.id}/places", json={"source_ref": "node/1"}
     ).json()
     assert saved["details"]["website"] == "https://damario.it"
 
-    client.post(
-        f"/api/destinations/{venice.id}/places",
-        json={"name": "My Aunt's", "category": "restaurant"},
-    )
+    # a place from the old manual form has no osm details.
+    db_session.add(Place(destination_id=venice.id, name="My Aunt's", category="restaurant"))
+    db_session.commit()
     listed = {
         p["name"]: p["details"]
         for p in client.get(f"/api/destinations/{venice.id}/places").json()
