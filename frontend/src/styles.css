@@ -79,6 +79,14 @@ body {
   scroll-margin-top: 1rem;
 }
 
+/* --- search by name ------------------------------------------------------ */
+
+.search .muted,
+.search .error,
+.search__results {
+  margin-top: 0.75rem;
+}
+
 /* --- ask pina ------------------------------------------------------------- */
 
 .chat__header {
@@ -506,55 +514,6 @@ body {
   color: var(--accent);
   text-decoration: underline;
   cursor: pointer;
-}
-
-.disclosure {
-  font: inherit;
-  font-size: 0.9375rem;
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  background: none;
-  border: none;
-  padding: 0.5rem 0;
-  min-height: 44px;
-  color: var(--accent);
-  cursor: pointer;
-}
-
-/* --- pin picker ----------------------------------------------------------- */
-
-.picker__wrap {
-  border-top: 1px solid var(--line);
-  margin-top: 0.25rem;
-}
-
-.picker__map {
-  /* leaflet needs an explicit height, or the map is invisible. */
-  height: 220px;
-  width: 100%;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-}
-
-.picker__status {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-  margin: 0.5rem 0 0.75rem;
-  font-size: 0.875rem;
-}
-
-.picker__hint {
-  color: var(--ink-muted);
-}
-
-.picker__coords {
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 0.8125rem;
-  color: var(--ink-muted);
 }
 
 /* --- toggle --------------------------------------------------------------- */
@@ -1464,12 +1423,6 @@ body {
   font-size: 0.875rem;
 }
 
-.error__hint {
-  display: block;
-  margin-top: 0.25rem;
-  color: var(--ink-muted);
-}
-
 /* --- desktop -------------------------------------------------------------- */
 
 @media (min-width: 640px) {
@@ -1520,10 +1473,6 @@ body {
   .toggle__tab {
     flex: 0 0 auto;
     padding: 0 1.25rem;
-  }
-
-  .picker__map {
-    height: 300px;
   }
 
   /* search field and button side by side. */

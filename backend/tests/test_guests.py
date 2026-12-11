@@ -27,6 +27,7 @@ from tests.conftest import (
     FakeGeocoder,
     FakeOverpass,
     RecordingSyncRunner,
+    add_osm_place,
     add_venice,
     make_owner,
 )
@@ -250,9 +251,10 @@ OWNED_ENDPOINTS = [
     ("DELETE", "/api/destinations/{d}", None),
     ("POST", "/api/destinations/{d}/sync", None),
     ("GET", "/api/destinations/{d}/places", None),
-    ("POST", "/api/destinations/{d}/places", {"name": "Mine now", "category": "cafe"}),
+    ("POST", "/api/destinations/{d}/places", {"source_ref": "node/1"}),
     ("DELETE", "/api/destinations/{d}/places/{p}", None),
     ("GET", "/api/destinations/{d}/nearby?" + "&".join(f"{k}={v}" for k, v in BOX.items()), None),
+    ("GET", "/api/destinations/{d}/search?q=bar", None),
     ("POST", "/api/destinations/{d}/ask", {"question": "pizza"}),
     ("POST", "/api/trips/{t}/destinations", NEW_DESTINATION),
     ("GET", "/api/trips/{t}", None),
@@ -301,12 +303,14 @@ def test_the_trip_list_shows_only_your_trips(
     assert [trip["id"] for trip in trips] == [venice.trip_id]
 
 
-def test_your_own_data_still_works(client: TestClient, venice: Destination) -> None:
+def test_your_own_data_still_works(
+    client: TestClient, venice: Destination, db_session: Session
+) -> None:
     """the same requests succeed on the caller's own destination."""
     assert client.get(f"/api/destinations/{venice.id}").status_code == 200
+    add_osm_place(db_session, "node/1", "Bar all'Arco")
     created = client.post(
-        f"/api/destinations/{venice.id}/places",
-        json={"name": "Mine", "category": "cafe"},
+        f"/api/destinations/{venice.id}/places", json={"source_ref": "node/1"}
     )
     assert created.status_code == 201
 

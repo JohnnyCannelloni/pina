@@ -58,11 +58,11 @@ export interface Place {
   latitude: number | null;
   longitude: number | null;
   source: PlaceSource;
-  /** osm element id ("node/123") if saved from the map, else null. */
+  /** osm element id ("node/123"). null only for old manual places. */
   source_ref: string | null;
   /** iso 8601 string. */
   created_at: string;
-  /** from the osm cache for map-saved places; null for manual ones. */
+  /** from the osm cache. null for old manual places. */
   details: PlaceDetails | null;
 }
 
@@ -210,23 +210,10 @@ export interface GeocodeCandidate {
   north: number;
   east: number;
   osm_ref: string;
-  /** iso 3166-1 alpha-2. */
 }
 
 /** POST body for a new destination: a candidate without its label. */
 export type NewDestination = Omit<GeocodeCandidate, "display_name">;
-
-/** POST body for a new place. id, created_at and destination_id aren't sent. */
-export interface NewPlace {
-  name: string;
-  category: Category;
-  must_go: boolean;
-  latitude: number | null;
-  longitude: number | null;
-  /** omitted by the manual form; "osm" plus source_ref for a map save. */
-  source?: PlaceSource;
-  source_ref?: string;
-}
 
 /** category labels for the dropdown, list and popups. */
 export const CATEGORY_LABELS: Record<Category, string> = {

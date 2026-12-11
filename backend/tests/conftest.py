@@ -23,7 +23,7 @@ from app.geocode import GeocodeError, GeocodeResult, get_geocoder
 from app.guests import hash_token
 from app.llm import Candidate, IntentReply, Pick, RankReply, Usage, get_llm
 from app.main import app
-from app.models import Destination, Owner, Trip
+from app.models import Destination, OsmPlace, Owner, Trip
 from app.schemas import SearchIntent
 from app.sync import get_sync_runner
 
@@ -127,6 +127,30 @@ def add_venice(db: Session, owner: Owner) -> Destination:
     db.add(destination)
     db.commit()
     return destination
+
+
+def add_osm_place(
+    db: Session,
+    source_ref: str,
+    name: str,
+    category: str = "cafe",
+    latitude: float = VENICE_LATITUDE,
+    longitude: float = VENICE_LONGITUDE,
+    tags: dict | None = None,
+) -> OsmPlace:
+    """one place in the shared map data, as a sync would store it. only these
+    can be saved. defaults to the middle of venice."""
+    place = OsmPlace(
+        source_ref=source_ref,
+        name=name,
+        category=category,
+        latitude=latitude,
+        longitude=longitude,
+        tags=tags,
+    )
+    db.add(place)
+    db.commit()
+    return place
 
 
 @pytest.fixture

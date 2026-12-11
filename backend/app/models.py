@@ -43,6 +43,8 @@ class Category(StrEnum):
 class PlaceSource(StrEnum):
     """where a saved place came from. OSM places carry their osm id in source_ref."""
 
+    #: only from the old manual form, which was removed. kept so those rows
+    #: stay valid; new saves are always OSM.
     MANUAL = "manual"
     OSM = "osm"
 
@@ -221,7 +223,8 @@ class Place(Base):
     source: Mapped[str] = mapped_column(
         String, nullable=False, server_default="manual"
     )
-    # osm id, e.g. "node/1234567". null for manual places. unique per destination.
+    # osm id, e.g. "node/1234567". null only for places from the old manual
+    # form, which was removed; new saves are always osm. unique per destination.
     source_ref: Mapped[str | None] = mapped_column(String, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(

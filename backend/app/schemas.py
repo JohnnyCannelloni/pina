@@ -20,49 +20,28 @@ from pydantic import (
 
 from app.models import Category, PlaceSource, SyncState
 
-# strip runs before min_length, so a name of spaces is rejected.
-PlaceName = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
-]
-
-# mirror the ck_places_*_range constraints, to return a readable 422.
+# mirror the ck_*_range constraints, to return a readable 422.
 Latitude = Annotated[float, Field(ge=-90, le=90)]
 Longitude = Annotated[float, Field(ge=-180, le=180)]
 
 
 class PlaceCreate(BaseModel):
-    """body of POST /api/destinations/{id}/places. destination_id comes from the url."""
+    """body of POST /api/destinations/{id}/places: which map place to save.
 
-    name: PlaceName
-    category: Category
+    only places in osm_places can be saved. the name, category and pin are
+    copied from that row on the server, so a client can't send its own.
+    destination_id comes from the url.
+    """
+
+    # forbid, so an old client sending a name or a pin gets a 422 instead of
+    # having it silently ignored.
+    model_config = ConfigDict(extra="forbid")
+
+    #: the osm id, e.g. "node/1234567".
+    source_ref: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)
+    ]
     must_go: bool = False
-
-    # a place without a pin is fine.
-    latitude: Latitude | None = None
-    longitude: Longitude | None = None
-
-    # the manual form omits these; map saves send source="osm" plus the osm id.
-    source: PlaceSource = PlaceSource.MANUAL
-    source_ref: str | None = None
-
-    @model_validator(mode="after")
-    def source_ref_matches_source(self) -> Self:
-        """osm places need a source_ref, manual ones must not. mirrors a db constraint."""
-        if (self.source is PlaceSource.OSM) != (self.source_ref is not None):
-            raise ValueError(
-                "source_ref is required when source is 'osm', "
-                "and must be omitted otherwise"
-            )
-        return self
-
-    @model_validator(mode="after")
-    def coordinates_are_both_or_neither(self) -> Self:
-        """reject a half-dropped pin. mirrors ck_places_coords_both_or_neither."""
-        if (self.latitude is None) != (self.longitude is None):
-            raise ValueError(
-                "latitude and longitude must be provided together, or both omitted"
-            )
-        return self
 
 
 class Feature(StrEnum):
@@ -109,7 +88,7 @@ class PlaceRead(BaseModel):
     source: PlaceSource
     source_ref: str | None
     created_at: datetime
-    #: from the osm cache, looked up by source_ref. None for manual places.
+    #: from the osm cache, looked up by source_ref. None for old manual places.
     details: PlaceDetails | None = None
 
 
